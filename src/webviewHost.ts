@@ -33,6 +33,7 @@ import {
   addModule, deleteModule, addSubSection, deleteSubSection,
   reorderItems, reorderModules, reorderSubSections
 } from './fileTransforms';
+import { validateBacklogWorkspace } from './antigravity/skillRulesValidator';
 
 const ADR_FILE_RE = /ADR-\d{4}/;
 
@@ -403,6 +404,8 @@ export abstract class WebviewHost {
       case 'useActiveFile': this.useActiveFile(); break;
       case 'openLink':
         if (msg.target) { this.openLinkTarget(msg.target as string); } break;
+      case 'runValidateBacklog':
+        this.runValidateBacklog(); break;
 
       // ── Mutations — delegated to overridable executeMutation ────────────
       case 'toggleItem':
@@ -531,7 +534,7 @@ export abstract class WebviewHost {
         return;
       } /* c8 ignore stop */
     } else {
-      const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const workspaceRoot = this.workspaceRoot() ?? (this.resolveFile() ? path.dirname(this.resolveFile()!) : undefined);
       if (!workspaceRoot) /* c8 ignore start */ {
         vscode.window.showWarningMessage('Open Items Tracker: no workspace folder open to resolve relative path.');
         return;
@@ -555,6 +558,20 @@ export abstract class WebviewHost {
       editor.selection = new vscode.Selection(range.start, range.end);
       editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
     }
+  }
+
+  /** Validate Schema v2 rules, relative links, and ADR register, posting the report to the webview. */
+  protected runValidateBacklog(): void {
+    const webview = this.getWebview();
+    const fileInfo = this.readFileContent();
+    if (!webview || !fileInfo) { return; }
+    const wsRoot = this.workspaceRoot() ?? path.dirname(fileInfo.filePath);
+    const report = validateBacklogWorkspace({
+      workspaceRoot: wsRoot,
+      backlogPath: fileInfo.filePath,
+      decisionFiles: this.readRegisterFiles(),
+    });
+    void webview.postMessage({ command: 'validationReport', report });
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────

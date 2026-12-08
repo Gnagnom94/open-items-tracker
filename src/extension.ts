@@ -41,14 +41,30 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('openItemsTracker.skillStatus', () => showSkillStatus(context))
   );
 
-  // Open the backlog in the Open Items editor and bring an item into view.
+  // Open the backlog in the Open Items editor and bring an item or 2D Map node into view.
   context.subscriptions.push(
-    vscode.commands.registerCommand('openItemsTracker.revealItem', async (args?: { file?: string; itemId?: string }) => {
+    vscode.commands.registerCommand('openItemsTracker.revealItem', async (args?: { file?: string; itemId?: string; graphNodeId?: string }) => {
       /* c8 ignore start -- the registered callback runs from the bundled dist/ build */
       const file = args?.file ? vscode.Uri.file(args.file) : resolveFileUri();
       if (!file) { return; }
       await vscode.commands.executeCommand('vscode.openWith', file, OpenItemsEditorProvider.viewType);
-      if (args?.itemId) { editorProvider.focusItem(file, args.itemId); }
+      if (args?.graphNodeId) { editorProvider.focusGraphNode(file, args.graphNodeId); }
+      else if (args?.itemId) { editorProvider.focusItem(file, args.itemId); }
+      /* c8 ignore stop */
+    })
+  );
+
+  // Open the backlog directly on the 2D Provenance Map tab.
+  context.subscriptions.push(
+    vscode.commands.registerCommand('openItemsTracker.openMap', async () => {
+      /* c8 ignore start -- command invocation opens UI editor */
+      const file = resolveFileUri();
+      if (!file) {
+        await vscode.commands.executeCommand('openItemsTracker.showPanel');
+        return;
+      }
+      await vscode.commands.executeCommand('vscode.openWith', file, OpenItemsEditorProvider.viewType);
+      editorProvider.focusGraphNode(file);
       /* c8 ignore stop */
     })
   );

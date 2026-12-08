@@ -49,7 +49,7 @@ When running inside Google Antigravity with the **Open Items Tracker** plugin en
 
 1. **Always use the granular MCP tools** (server \`open-items-tracker_open-items-tracker\`) rather than raw text edits whenever inspecting or mutating \`open-items.md\`, \`docs/decisions/ADR-*.md\`, or \`docs/calls/\` / \`docs/diary/\` Inbox entries. Every tool enforces Schema v2 and Decision Register invariants (Fail-Fast) and streams real-time visual feedback (\`<10ms\`) to the user's open **Open Items** panel:
    - **Panel & Diagnostics**:
-     - \`open_tracker_panel\`: open or focus the interactive Open Items panel in the Side Pane on a specific \`tab\` (\`items\`, \`decisions\`, \`inbox\`), \`itemId\`, or \`decisionId\`.
+     - \`open_tracker_panel\`: open or focus the interactive Open Items panel in the Side Pane on a specific \`tab\` (\`items\`, \`decisions\`, \`inbox\`, \`map\`), \`itemId\`, \`decisionId\`, or \`graphNodeId\` (2D Provenance Map).
      - \`get_backlog_status\`: inspect coverage, evidence breakdown, validation counts, unknown ADR refs, pending Inbox count, and Git diff status.
      - \`validate_backlog\`: run full Schema v2 + Decision Register validation (broken links with relocation hints, \`CHECKED_NOT_IMPL\`, \`SUPERSEDED_GOVERNANCE\`, \`REWORK_NO_ARROW\`, \`REWORK_NO_DELTA\`, \`DUP_ID\`, \`ADR_SUPERSEDED_ORPHAN\`).
    - **Items Domain**:
@@ -166,7 +166,7 @@ async function buildPlugin() {
   const pluginManifest = {
     name: 'open-items-tracker',
     displayName: 'Open Items Tracker',
-    description: 'Visualize, edit, and reconcile open-items.md backlogs, ADR decision registers, and call/diary inboxes in Antigravity with a live Side Pane UI, granular Fail-Fast MCP tools, and bundled skills.',
+    description: 'Visualize, edit, and reconcile open-items.md backlogs, ADR decision registers, call/diary inboxes, and interactive 2D provenance graphs in Antigravity with a live Side Pane UI, granular Fail-Fast MCP tools, and bundled skills.',
     version: PKG.version,
     author: {
       name: 'Matteo Atzeni',
@@ -178,7 +178,7 @@ async function buildPlugin() {
     suggestedPrompts: [
       "Open the Open Items panel and scan this project's documentation and codebase to update docs/open-items.md",
       'Validate open-items.md against docs/decisions/ and reconcile any items needing rework',
-      'Review pending action items in the Inbox from recent call minutes and diary entries',
+      'Open the 2D Provenance Map to inspect how call minutes, ADRs, and inbox items trace into the backlog',
     ],
   };
 

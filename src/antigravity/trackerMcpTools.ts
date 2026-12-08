@@ -187,25 +187,27 @@ export function createTrackerMcpTools(session: TrackerSession): McpToolDefinitio
     {
       name: 'open_tracker_panel',
       title: 'Open Items',
-      description: 'Open or update the interactive Open Items Tracker panel (Items, Decisions, Inbox) and optionally focus a specific tab, item, or ADR.',
+      description: 'Open or update the interactive Open Items Tracker panel (Items, Decisions, Inbox, 2D Map) and optionally focus a specific tab, item, ADR, or 2D provenance graph node.',
       _meta: PANEL_LAUNCHER_META,
       inputSchema: {
         type: 'object',
         properties: {
           workspaceRoot: { type: 'string', description: 'Optional workspace root path or file:// URI.' },
           backlogPath: { type: 'string', description: 'Optional explicit open-items.md path.' },
-          tab: { type: 'string', enum: ['items', 'decisions', 'inbox'], description: 'Tab to focus.' },
+          tab: { type: 'string', enum: ['items', 'decisions', 'inbox', 'map'], description: 'Tab to focus.' },
           itemId: { type: 'string', description: 'Optional item ID to scroll to and highlight.' },
           decisionId: { type: 'string', description: 'Optional ADR ID to open in Decisions.' },
+          graphNodeId: { type: 'string', description: 'Optional provenance graph node ID to focus in the 2D Map tab (e.g. item:RF-1.2, decision:ADR-0003, source:docs/calls/..., inbox:...).' },
         },
       },
       handler: async (args): Promise<McpToolResult> => {
         const wsInputs = args.workspaceRoot ? [String(args.workspaceRoot)] : [];
-        const focus: UiFocus | undefined = (args.tab || args.itemId || args.decisionId)
+        const focus: UiFocus | undefined = (args.tab || args.itemId || args.decisionId || args.graphNodeId)
           ? {
-              tab: args.tab as PanelTab | undefined,
+              tab: (args.tab as PanelTab | undefined) ?? (args.graphNodeId ? 'map' : undefined),
               itemId: args.itemId ? String(args.itemId) : undefined,
               decisionId: args.decisionId ? String(args.decisionId) : undefined,
+              graphNodeId: args.graphNodeId ? String(args.graphNodeId) : undefined,
             }
           : undefined;
         const snap = await session.computeSnapshot({
@@ -218,7 +220,7 @@ export function createTrackerMcpTools(session: TrackerSession): McpToolDefinitio
             phase: 'done',
             domain: 'panel',
             tool: 'open_tracker_panel',
-            summary: `Focused ${focus.decisionId ?? focus.itemId ?? focus.tab}`,
+            summary: `Focused ${focus.graphNodeId ?? focus.decisionId ?? focus.itemId ?? focus.tab}`,
             workspaceRoot: snap.owningRoot,
             focus,
           });

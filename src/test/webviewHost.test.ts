@@ -654,6 +654,31 @@ suite('WebviewHost Test Suite', () => {
     setStoredPath(undefined);
     host.testHandleMessage({ command: 'redo' });
   });
+
+  test('handleMessage — runValidateBacklog posts validationReport to webview', () => {
+    setStoredPath(tmpFile);
+    const posted: unknown[] = [];
+    host.webviewInstance = {
+      options: {},
+      html: '',
+      cspSource: 'https://test-csp',
+      onDidReceiveMessage: () => ({ dispose: () => {} }),
+      postMessage: async (m: unknown) => { posted.push(m); return true; },
+      asWebviewUri: (uri: vscode.Uri) => uri,
+    } as unknown as vscode.Webview;
+    host.testHandleMessage({ command: 'runValidateBacklog' });
+    assert.strictEqual(posted.length, 1);
+    const payload = posted[0] as { command: string; report: { ok: boolean; errorCount: number } };
+    assert.strictEqual(payload.command, 'validationReport');
+    assert.strictEqual(payload.report.ok, true);
+    assert.strictEqual(payload.report.errorCount, 0);
+  });
+
+  test('handleMessage — runValidateBacklog without webview is no-op', () => {
+    setStoredPath(tmpFile);
+    host.webviewInstance = undefined;
+    host.testHandleMessage({ command: 'runValidateBacklog' });
+  });
 });
 
 // ── SidebarProvider ──────────────────────────────────────────────────────────

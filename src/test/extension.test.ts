@@ -20,6 +20,7 @@ suite('Extension Activation Test Suite', () => {
   test('Commands are registered', async () => {
     const allCommands = await vscode.commands.getCommands(true);
     assert.ok(allCommands.includes('openItemsTracker.showPanel'));
+    assert.ok(allCommands.includes('openItemsTracker.openMap'));
     assert.ok(allCommands.includes('openItemsTracker.skillStatus'));
   });
 

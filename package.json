@@ -1,7 +1,7 @@
 {
   "name": "open-items-tracker",
   "displayName": "Open Items Tracker",
-  "description": "Visualize, edit, and manage your open-items.md backlog inside VS Code, Cursor, Windsurf, and Antigravity IDE. Full CRUD for modules, sub-sections, and items; drag-to-reorder; inline editing; sort strategies; live file sync; and AI skill auto-install.",
+  "description": "Visualize, edit, and reconcile your open-items.md backlog, ADR decision register, call/diary inbox, and interactive 2D provenance map inside VS Code, Cursor, Windsurf, and Antigravity IDE. Includes Schema v2 validation, provenance lineage drawer, Git inline diffs, undoable multi-file transactions, and bundled AI skills.",
   "version": "0.7.0",
   "publisher": "Gnagnom94",
   "repository": {
@@ -28,7 +28,12 @@
     "claude code",
     "antigravity",
     "checklist",
-    "kanban"
+    "kanban",
+    "adr",
+    "decision register",
+    "provenance",
+    "dependency graph",
+    "mcp"
   ],
   "galleryBanner": {
     "color": "#1e1e1e",
@@ -66,6 +71,11 @@
         "icon": "$(checklist)"
       },
       {
+        "command": "openItemsTracker.openMap",
+        "title": "Open Items Tracker: Open 2D Provenance Map",
+        "icon": "$(type-hierarchy)"
+      },
+      {
         "command": "openItemsTracker.skillStatus",
         "title": "Open Items Tracker: AI Skill Status & Install",
         "icon": "$(extensions)"
@@ -75,6 +85,9 @@
       "commandPalette": [
         {
           "command": "openItemsTracker.showPanel"
+        },
+        {
+          "command": "openItemsTracker.openMap"
         }
       ],
       "editor/title": [
@@ -218,6 +231,7 @@
     "check-types": "tsc --noEmit",
     "lint": "eslint src",
     "test": "vscode-test",
+    "test:e2e": "node scripts/e2e-webview.mjs",
     "release:package": "vsce package",
     "release:ovsx": "ovsx publish *.vsix",
     "release:vsce": "vsce publish --packagePath *.vsix",

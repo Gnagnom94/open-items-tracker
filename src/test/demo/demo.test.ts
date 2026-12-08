@@ -59,7 +59,7 @@ const hover = (selector: string, opts: Msg = {}, ms = 1400) => act({ command: 'd
 const typeInto = (selector: string, value: string, opts: Msg = {}, extra = 1200) =>
   act({ command: 'demo:type', selector, value, delay: 45, ...opts }, 900 + value.length * 50 + extra);
 const caption = (text: string, opts: Msg = {}) => demoMessage({ command: 'demo:caption', value: text, ...opts });
-const tab = (name: 'items' | 'decisions' | 'inbox', ms?: number) => click(`.tab-btn[data-tab="${name}"]`, {}, ms);
+const tab = (name: 'items' | 'decisions' | 'inbox' | 'map', ms?: number) => click(`.tab-btn[data-tab="${name}"]`, {}, ms);
 const item = (id: string) => `.item[data-id="${id}"]`;
 
 function readOpenItems(): string {
@@ -103,7 +103,7 @@ async function focusLayout(explorer = false): Promise<void> {
 }
 
 /** Open the backlog in the Open Items editor, on the given tab. */
-async function openPanel(onTab: 'items' | 'decisions' | 'inbox' = 'items'): Promise<void> {
+async function openPanel(onTab: 'items' | 'decisions' | 'inbox' | 'map' = 'items'): Promise<void> {
   await resetWorkspace();
   await focusLayout();
   const uri = vscode.Uri.file(OPEN_ITEMS_PATH);
@@ -515,6 +515,34 @@ suite('Demo Recordings', function () {
       await wait(5500);
       await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
       await wait(800);
+    });
+  });
+
+  test('provenance-lineage', async function () {
+    if (!shouldRecord('provenance-lineage')) { return this.skip(); }
+    console.log('  🎬 Recording: provenance-lineage');
+    await openPanel();
+
+    await recordScenario('provenance-lineage', GIF_WIDTH_EDITOR, async () => {
+      await caption('Inspect the provenance chain directly inside any backlog item');
+      await click(`${item('UM-2')} .btn-lineage`, {}, 2200);
+      await caption('Sources, Decisions, Inbox, Related & Code — or jump straight into the 2D Map');
+      await hover('.item-lineage-panel .btn-lineage-open-map', {}, 1500);
+      await click('.item-lineage-panel .btn-lineage-open-map', {}, 3000);
+    });
+  });
+
+  test('provenance-map', async function () {
+    if (!shouldRecord('provenance-map')) { return this.skip(); }
+    console.log('  🎬 Recording: provenance-map');
+    await openPanel('map');
+
+    await recordScenario('provenance-map', GIF_WIDTH_EDITOR, async () => {
+      await caption('2D Provenance Map: trace Sources → Decisions → Inbox → Items');
+      await click('.graph-node[data-node-id="decision:ADR-0002"]', {}, 2000);
+      await caption('Filter layers or focus any node to isolate its full chain');
+      await click('[data-graph-act="focus-node"]', {}, 2400);
+      await click('[data-graph-act="clear-focus"]', {}, 2200);
     });
   });
 });

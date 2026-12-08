@@ -51,6 +51,12 @@ export class OpenItemsEditorProvider implements vscode.CustomTextEditorProvider 
     this._hosts.get(uri.toString())?.focusItem(itemId);
   }
 
+  /* c8 ignore next 4 -- needs an open Open Items editor for that document */
+  /** Open the 2D Provenance Map tab (optionally centered on `graphNodeId`) in the editor of `uri`. */
+  public focusGraphNode(uri: vscode.Uri, graphNodeId?: string): void {
+    this._hosts.get(uri.toString())?.focusGraphNode(graphNodeId);
+  }
+
   /* c8 ignore next 4 -- demo recording only */
   /** Send a demo:* message to the active custom editor webview. */
   public postDemoMessage(msg: Record<string, unknown>): void {
@@ -198,6 +204,12 @@ class CustomEditorHost extends WebviewHost {
   /** Scroll to and highlight an item: used when navigating from a decision. */
   public focusItem(itemId: string): void {
     this.focus = { tab: 'items', itemId };
+    this.render();
+  }
+
+  /** Switch to the 2D Map tab and optionally focus a specific graph node. */
+  public focusGraphNode(graphNodeId?: string): void {
+    this.focus = { tab: 'map', graphNodeId };
     this.render();
   }
   /* c8 ignore stop */

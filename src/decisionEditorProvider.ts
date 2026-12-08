@@ -166,6 +166,9 @@ class DecisionEditorHost {
       case 'revealItem':
         vscode.commands.executeCommand('openItemsTracker.revealItem', { file: this.backlogPath(), itemId: msg.itemId });
         break;
+      case 'revealMap':
+        vscode.commands.executeCommand('openItemsTracker.revealItem', { file: this.backlogPath(), graphNodeId: msg.graphNodeId });
+        break;
     }
   }
 

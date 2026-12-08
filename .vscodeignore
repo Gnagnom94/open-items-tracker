@@ -1,9 +1,21 @@
 .vscode/**
 .vscode-test/**
+.idea/**
+.impeccable/**
+.github/**
+coverage/**
+docs/**
 src/**
 .gitignore
 .yarnrc
 vsc-extension-quickstart.md
+AGENTS.md
+PUBLISH-GUIDE.md
+esbuild.js
+*.code-workspace
+open-items.md
+open-items.example.md
+open-items.template.md
 **/tsconfig.json
 **/eslint.config.mjs
 **/*.map
@@ -16,4 +28,5 @@ dist/plugin/**
 tsconfig.plugin.json
 media/antigravity-theme.css
 media/demos/**
+media/screenshots/**
 !skills/**

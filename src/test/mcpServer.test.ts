@@ -471,5 +471,15 @@ suite('Antigravity MCP App Server, Resources & Granular Tools Test Suite', () =>
     assert.strictEqual(selectedCtx.entries.length, 1);
     assert.strictEqual(selectedCtx.entries[0].comment, 'Verificare indici su users.ts');
     assert.ok(selectedCtx.entries[0].resolvedMarkdown.includes('Backend > Database'));
+
+    // 7. open_tracker_panel supports 4th tab 'map' and graphNodeId focus
+    const mapFocusRpc = await callToolRaw('open_tracker_panel', {
+      workspaceRoot: tmpDir,
+      tab: 'map',
+      graphNodeId: 'item:RF-1.3',
+    });
+    const mapFocusContent = mapFocusRpc.structuredContent as { focus?: { tab?: string; graphNodeId?: string } };
+    assert.strictEqual(mapFocusContent.focus?.tab, 'map');
+    assert.strictEqual(mapFocusContent.focus?.graphNodeId, 'item:RF-1.3');
   });
 });
