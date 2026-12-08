@@ -26,6 +26,11 @@ jobs:
       - name: Compile extension
         run: npm run compile
 
+      - name: Type-check & build Antigravity plugin
+        run: |
+          npm run plugin:check-types
+          node scripts/build-plugin.js --production
+
       - name: Compile tests
         run: npm run compile-tests
 

@@ -92,9 +92,10 @@ Il push del tag `v*` avvia `.github/workflows/publish.yml` che:
 
 1. Verifica che la versione nel tag corrisponda a `package.json`
 2. Compila e pacchettizza l'estensione (`.vsix`)
-3. Pubblica su Open VSX
-4. Pubblica su VS Code Marketplace *(se `VSCE_PAT` è configurato)*
-5. Crea una GitHub Release con il file `.vsix` allegato
+3. Compila e zippa il plugin Google Antigravity (`open-items-tracker-antigravity-plugin-<X.Y.Z>.zip`)
+4. Pubblica su Open VSX
+5. Pubblica su VS Code Marketplace *(se `VSCE_PAT` è configurato)*
+6. Crea una GitHub Release con allegati sia il `.vsix` sia lo zip del plugin Antigravity
 
 ---
 

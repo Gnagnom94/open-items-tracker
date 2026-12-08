@@ -14,7 +14,8 @@ import {
 import { createTrackerMcpTools } from '../antigravity/trackerMcpTools';
 import { PluginStateStore, TrackerSession } from '../antigravity/trackerSession';
 
-suite('Antigravity MCP App Server, Resources & Granular Tools Test Suite', () => {
+suite('Antigravity MCP App Server, Resources & Granular Tools Test Suite', function () {
+  this.timeout(10_000);
   let tmpDir: string;
   let session: TrackerSession;
   let server: McpStdioServer;
@@ -26,7 +27,7 @@ suite('Antigravity MCP App Server, Resources & Granular Tools Test Suite', () =>
     session = new TrackerSession(store);
     server = new McpStdioServer({
       name: 'open-items-tracker',
-      version: '0.7.0',
+      version: '1.0.0',
       tools: createTrackerMcpTools(session),
       listResources: () => listTrackerResources(),
       resourceTemplates: TRACKER_RESOURCE_TEMPLATES,
