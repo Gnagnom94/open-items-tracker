@@ -4,9 +4,7 @@ All notable changes to the "open-items-tracker" extension will be documented in 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
-## [Unreleased]
-
-Target release: **1.0.0** (version bump pending).
+## [1.0.0] - 2026-12-08
 
 ### Added
 
@@ -24,7 +22,8 @@ Target release: **1.0.0** (version bump pending).
   - 18 granular Fail-Fast MCP tools (`open_tracker_panel` now supporting `tab: 'map'` and `graphNodeId`, `get_selected_context`, `get_backlog_status`, `validate_backlog`, plus Items, Decisions, and Inbox domains) and `oit://` resources.
   - Workspace-scoped `<10ms` live agent activity bar, `Follow` mode, pulse badges, and on-demand `Log` drawer.
 - **Playwright E2E & Screenshot Suite**: added `scripts/e2e-webview.mjs` (VS Code strict CSP, standalone ADR Editor, Antigravity `aux`/`global`, Mobile `390x844` touch gestures) and `scripts/generate-screenshots.mjs` (`media/screenshots/`), plus unit suites `src/test/viewportGestures.test.ts` and expanded `src/test/provenanceGraph.test.ts`.
-- **Developer Documentation**: added `AGENTS.md`, replaced Yeoman boilerplate in `vsc-extension-quickstart.md`, and updated `README.md`, `plugin-src/README.md`, and `PUBLISH-GUIDE.md`.
+- **Developer Documentation & Visual Demos**: added `AGENTS.md`, replaced Yeoman boilerplate in `vsc-extension-quickstart.md`, updated `README.md`, `plugin-src/README.md`, and `PUBLISH-GUIDE.md`, generated 6 HiDPI screenshots in `media/screenshots/`, and re-recorded all 22 animated demo GIFs on the 1.0.0 Antigravity IDE UI (including `provenance-lineage.gif`, `provenance-map.gif`, and `check-validation.gif`).
+- **Release Automation for Dual Targets**: `.github/workflows/publish.yml` now also builds and attaches `open-items-tracker-antigravity-plugin-<version>.zip` alongside the `.vsix` on GitHub Releases, and `.github/workflows/ci.yml` type-checks and builds the Antigravity plugin on every push/PR.
 
 ### Changed
 
@@ -38,6 +37,9 @@ Target release: **1.0.0** (version bump pending).
 - Fixed `@` chat context key mismatch for backlog items without a formal numeric ID suffix (such as `FR-API-003-OLD`) by aligning `nodeContextKey()` with `itemNodeId()`.
 - Fixed mobile virtual keyboard / IME dismissal during map search by keeping `.graph-search-input` mounted across dynamic updates.
 - Fixed touch hover-dimming lockup by gating `.has-hover` to non-touch pointers and separating `:hover` under `@media (hover: hover)`.
+- Fixed Windows CRLF (`\r\n`) ADR parsing and section/field updates in `src/decisions.ts` (preserving original line endings on write).
+- Fixed HTML5 carriage-return normalization on Windows CRLF un-ID'd item attributes (`data-node-id`, `data-ctx-key`) by escaping `\r` as `&#13;` in `src/webview/dom.ts`.
+- Fixed `Error: Webview is disposed` rejections in `CustomEditorHost` when a custom editor tab closes while an async render is in flight.
 
 ## [0.7.0] - 2026-09-18
 

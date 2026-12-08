@@ -2,7 +2,7 @@
   "name": "open-items-tracker",
   "displayName": "Open Items Tracker",
   "description": "Visualize, edit, and reconcile your open-items.md backlog, ADR decision register, call/diary inbox, and interactive 2D provenance map inside VS Code, Cursor, Windsurf, and Antigravity IDE. Includes Schema v2 validation, provenance lineage drawer, Git inline diffs, undoable multi-file transactions, and bundled AI skills.",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "publisher": "Gnagnom94",
   "repository": {
     "type": "git",
