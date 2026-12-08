@@ -228,12 +228,13 @@ After every call that produces decisions: `call-analyzer` → new ADRs → confl
 
 ## The Open Items Tracker VS Code extension
 
-From version 0.6.0 the extension reads the same backlog, the same register and the same sources, and keeps them in one place (0.7.0 adds the parsed ADR view, the item menu and the full inbox):
+The extension reads the same backlog, the same register and the same sources, and keeps them in one place across four synchronized tabs:
 
-- **Decisions tab** — every ADR with its derived links, the items it governs, and its inconsistencies. Each decision opens in a parsed, editable view (fields and sections); "Supersede…" marks a decision superseded — by an existing decision or a new one — updates the files, regenerates the index and moves the *selected* items to ♻️ rework in one action.
-- **ADR editor** — `decisions/ADR-*.md` files open parsed by default (the markdown stays one "Reopen with…" away); edits go through the document, with VS Code's own undo.
-- **Items tab** — coverage over `Impl` evidence only, evidence filter, ADR chips that open the decision, and a ⋯ menu per item: link a decision, create one for the item, mark rework.
-- **Inbox tab** — action items from `docs/calls/` and `docs/diary/` not handled yet: import, link to an existing item, or discard (`→ —`), each writing the back-reference into the source.
+- **Items tab** — product coverage over `Impl` evidence only, interactive KPI strip, evidence filter, ADR chips that open the decision, an inline **Provenance Lineage Drawer** (Sources, Decisions, Inbox, Related & Code with 1-click jump to the 2D Map), an in-panel **Check** validator with clickable line links, and a ⋯ menu per item (link a decision, create one, mark rework).
+- **Decisions tab** — every ADR with its derived links, interactive KPI filters, the items it governs, and its inconsistencies. Each decision opens in a parsed, editable view (fields, sections, and `Map ↗` jump); "Supersede…" marks a decision superseded — by an existing decision or a new one — updates the files, regenerates the index and moves the *selected* items to ♻️ rework in one action.
+- **ADR editor** — `decisions/ADR-*.md` files open parsed by default (the markdown stays one "Reopen with…" away) with direct `Map ↗` jump; edits go through the document, with VS Code's own undo.
+- **Inbox tab** — action items from `docs/calls/` and `docs/diary/` not handled yet: import, link to an existing item, discard (`→ —`), or inspect in the 2D Map, each writing the back-reference into the source.
+- **Map tab (2D Provenance Map)** — interactive layered SVG DAG tracing `Sources → Decisions → Inbox → Items`, with Focus/Overview modes, layer KPI masks, persistent search, docked Node Inspector, keyboard accessibility, and native mobile multi-touch pan/pinch gestures.
 - Multi-file actions are one transaction: undone together with Ctrl+Z or the notification's Undo.
 
 When the user has it installed, prefer it for single mechanical edits (one supersession, one import) and use this skill for what needs reading and judgement: extracting decisions from minutes, the conflict matrix, reconciliation. Both write the identical format, so they can be used interchangeably.

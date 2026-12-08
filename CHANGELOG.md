@@ -4,6 +4,41 @@ All notable changes to the "open-items-tracker" extension will be documented in 
 
 Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
 
+## [Unreleased]
+
+Target release: **1.0.0** (version bump pending).
+
+### Added
+
+- **Interactive 2D Provenance Map (`Map` 4th tab)**: pure-SVG layered DAG (`src/shared/provenanceGraph.ts`, `src/webview/graphView.ts`) tracing `Sources -> Decisions -> Decisions (v2...) -> Inbox -> Items` plus lateral `item-ref` links and missing-ADR placeholders.
+  - Focus (ego-graph) mode with optional `+ siblings` toggle (capped at 20 siblings) and Overview mode scoped by module, `Rework & Issues`, `Decisions chain`, or `All modules` (auto-scoped to the first active module when `nodes > 30`).
+  - Automatic `supersedes` sub-columns, barycenter vertical ordering, color-coded Bezier arcs with upward bowing across skipped columns, clickable layer KPI toggles, persistent search input (`updateDynamicOnly`, mobile/IME-safe), and docked Node Inspector with jump actions.
+  - Multi-pointer mobile & touch engine (`src/shared/viewportGestures.ts`): `touch-action: none`, 1-finger pan with deadzone (`8px` touch / `5px` mouse) even starting on nodes, 2-finger pinch-to-zoom anchored on midpoint, smooth `2 -> 1` rebase without coordinate jumps, double-tap focus/fit, brief touch inertia gated on `prefers-reduced-motion`, non-sticky tap highlight (`.has-selection-highlight`), 40px coarse-pointer controls (`@media (pointer: coarse)`), adaptive mobile Focus framing (`0.64`) and unclipped `Fit` (`MIN_SCALE = 0.22`).
+  - Full keyboard accessibility on SVG nodes (`Enter`/`Space`, `Shift+Enter`, `Escape`, `+`/`-`/`0`), `Escape` to close inline drawers, and `aria-label` / `aria-expanded` across icon-only controls.
+- **Contextual Provenance Lineage Drawer (`src/webview/lineageView.ts`)**: inline per-item provenance panel displaying `Sources`, `Decisions` (with `supersedes` ancestry and rework roles), `Inbox`, and `Related & Code`, plus 1-click `2D Map ↗`.
+- **In-Panel Schema v2 & ADR Validation (`Check`) in VS Code / Antigravity IDE and Antigravity MCP App**: runs `validateBacklogWorkspace` directly from the topbar and renders `#oitValidationBanner` with clickable line links in VS Code and 1-click chat attachment in Antigravity.
+- **`openItemsTracker.openMap` command & standalone ADR Editor `Map ↗` jump**: open the 2D Provenance Map directly from the Command Palette or jump from any `decisions/ADR-*.md` custom editor tab straight to that ADR node in the map.
+- **Unified Google Antigravity Plugin (SEP-1865 MCP App)**:
+  - Single MCP App (`ui://open-items-tracker/app.html`) serving both right Side Pane (`aux_pane`) and left Sidebar full-page dashboard (`global`), replacing the legacy Sidecar runtime.
+  - 1-click `@` native chat context pills (`updateModelContext`) for items, modules, sub-sections, ADRs, ADR sections, and Inbox entries, with optional review comments, `Pin` mode, and turn-boundary cleanup via `hooks/workspace-hook.mjs`.
+  - 18 granular Fail-Fast MCP tools (`open_tracker_panel` now supporting `tab: 'map'` and `graphNodeId`, `get_selected_context`, `get_backlog_status`, `validate_backlog`, plus Items, Decisions, and Inbox domains) and `oit://` resources.
+  - Workspace-scoped `<10ms` live agent activity bar, `Follow` mode, pulse badges, and on-demand `Log` drawer.
+- **Playwright E2E & Screenshot Suite**: added `scripts/e2e-webview.mjs` (VS Code strict CSP, standalone ADR Editor, Antigravity `aux`/`global`, Mobile `390x844` touch gestures) and `scripts/generate-screenshots.mjs` (`media/screenshots/`), plus unit suites `src/test/viewportGestures.test.ts` and expanded `src/test/provenanceGraph.test.ts`.
+- **Developer Documentation**: added `AGENTS.md`, replaced Yeoman boilerplate in `vsc-extension-quickstart.md`, and updated `README.md`, `plugin-src/README.md`, and `PUBLISH-GUIDE.md`.
+
+### Changed
+
+- **Slim Global Sticky Topbar & Symmetric KPI Strips**: moved item-specific metrics/filters into `#tabItems`, replaced the bulky Git panel with an inline status pill (`.git-inline-pill`), widened tabs to full width across all four views, and aligned clickable KPI strips across `Items`, `Decisions`, `Inbox`, and `Map`.
+- **Single-pass O(V + E) Subgraph Extraction**: replaced repeated `extractLineage` calls in Overview mode with multi-source BFS (`collectMultiSourceReachable`) and combined layer counting (`extractSubgraphWithCounts`).
+- **Workspace-Scoped Map Persistence & Cleanup**: scoped persisted `graphState` to `graphBacklogKey` to reset stale map focus/scope when switching workspaces or files, sanitized stale focus/selection IDs, and added `unmountGraphView()` to disconnect `ResizeObserver` and cancel inertia RAF on re-renders.
+- **Multi-root relative link resolution**: `WebviewHost.openLinkTarget()` now resolves relative links against the backlog's owning workspace root (falling back to the backlog directory) instead of only `workspaceFolders[0]`.
+
+### Fixed
+
+- Fixed `@` chat context key mismatch for backlog items without a formal numeric ID suffix (such as `FR-API-003-OLD`) by aligning `nodeContextKey()` with `itemNodeId()`.
+- Fixed mobile virtual keyboard / IME dismissal during map search by keeping `.graph-search-input` mounted across dynamic updates.
+- Fixed touch hover-dimming lockup by gating `.has-hover` to non-touch pointers and separating `:hover` under `@media (hover: hover)`.
+
 ## [0.7.0] - 2026-09-18
 
 ### Added
