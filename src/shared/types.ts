@@ -155,14 +155,15 @@ export interface InboxEntry {
 
 // ── View state passed to the webview ─────────────────────────────────────────
 
-export type PanelTab = 'items' | 'decisions' | 'inbox';
+export type PanelTab = 'items' | 'decisions' | 'inbox' | 'map';
 
-/** Where the webview should land after a render: a tab, a decision, an item, or an inbox entry. */
+/** Where the webview should land after a render: a tab, a decision, an item, an inbox entry, or a map node. */
 export interface UiFocus {
   tab?: PanelTab;
   decisionId?: string;
   itemId?: string;
   inboxKey?: string;
+  graphNodeId?: string;
   highlightLabel?: string;
 }
 

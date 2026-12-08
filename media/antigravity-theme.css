@@ -224,6 +224,31 @@ body[data-surface="aux"] .stat {
   padding: 5px 3px;
 }
 
+body[data-surface="aux"] .tab-btn {
+  padding: 7px 6px;
+  font-size: 0.88em;
+  gap: 5px;
+}
+
+body[data-surface="aux"] .item-lineage-panel {
+  margin-left: 0;
+  padding: 8px 10px;
+}
+
+body[data-surface="aux"] .graph-legend {
+  display: none;
+}
+
+body[data-surface="global"] .graph-stage {
+  height: clamp(360px, calc(100vh - 365px), 660px);
+}
+
+@media (max-width: 480px) {
+  body[data-surface="global"] .graph-stage {
+    height: clamp(280px, 52vh, 500px);
+  }
+}
+
 body[data-surface="aux"] .modules {
   gap: 8px;
 }

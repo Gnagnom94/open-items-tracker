@@ -164,6 +164,16 @@ code { font-family: var(--vscode-editor-font-family, monospace); background: var
   white-space: nowrap;
 }
 .stat.active .stat-label { color: var(--vscode-foreground); font-weight: 600; }
+.stat.is-off { opacity: 0.42; border-style: dashed; }
+.graph-layers .stat.active {
+  background: color-mix(in srgb, var(--vscode-button-secondaryBackground, var(--vscode-panel-border)) 82%, var(--vscode-editor-background));
+  border-color: color-mix(in srgb, var(--vscode-foreground) 22%, var(--vscode-panel-border));
+  box-shadow: none;
+}
+.graph-layers .stat.active.stat-open   { border-top-color: var(--vscode-descriptionForeground); }
+.graph-layers .stat.active.stat-done   { border-top-color: var(--vscode-testing-iconPassed, #4caf50); }
+.graph-layers .stat.active.stat-future { border-top-color: var(--vscode-charts-purple, #b267e6); }
+.graph-layers .stat.active.stat-info   { border-top-color: var(--vscode-charts-blue, #3794ff); }
 .stat-count.done-color     { color: var(--vscode-testing-iconPassed, #4caf50); }
 .stat-count.partial-color  { color: var(--vscode-charts-orange, #d18616); }
 .stat-count.future-color   { color: var(--vscode-charts-purple, #b267e6); }
@@ -326,6 +336,9 @@ code { font-family: var(--vscode-editor-font-family, monospace); background: var
   opacity: 0.7;
   padding-left: 12px;
   background-color: color-mix(in srgb, var(--vscode-errorForeground, #f48771) 4%, transparent);
+}
+.item.git-deleted .item-text {
+  color: var(--vscode-errorForeground, #f48771);
 }
 .git-deleted-indicator {
   display: inline-block;
@@ -724,12 +737,533 @@ a.adr-chip:hover { background: var(--vscode-list-hoverBackground); text-decorati
 /* ── inbox actions ────────────────────────────────────────────────────────── */
 
 .inbox-action-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.inbox-badge-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 .inbox-actions { flex-direction: column; align-items: stretch; }
 .inbox-destination, .inbox-link-target { max-width: 60%; }
 .inbox-discarded { color: var(--vscode-descriptionForeground); text-decoration: line-through; }
 .btn-discard { margin-left: auto; }
 a.inbox-similar, a.inbox-linked { text-decoration: none; }
 a.inbox-similar:hover, a.inbox-linked:hover { text-decoration: underline; }
+
+/* ── Contextual Provenance Lineage Drawer ─────────────────────────────────── */
+
+.btn-lineage {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+  opacity: 0.42;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.btn-lineage.has-lineage { opacity: 0.72; }
+.item:hover .btn-lineage,
+.decision-row:hover .btn-lineage,
+.inbox-entry:hover .btn-lineage,
+.btn-lineage:focus-visible {
+  opacity: 1;
+  background: color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent);
+  color: var(--vscode-focusBorder);
+}
+.btn-lineage.is-open {
+  opacity: 1;
+  background: color-mix(in srgb, var(--vscode-focusBorder) 20%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-focusBorder) 60%, transparent);
+  color: var(--vscode-focusBorder);
+}
+.btn-lineage:focus { outline: none; }
+.btn-lineage:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.lineage-icon { display: block; flex-shrink: 0; }
+
+.item-lineage-panel {
+  flex-basis: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0 2px 24px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--vscode-panel-border);
+  background: color-mix(in srgb, var(--vscode-textCodeBlock-background) 85%, var(--vscode-editor-background));
+  font-size: 0.82em;
+}
+.lineage-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lineage-header-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lineage-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--vscode-foreground);
+}
+.lineage-summary-counts {
+  font-size: 0.9em;
+  color: var(--vscode-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+}
+.lineage-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lineage-empty {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.94em;
+}
+.lineage-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.lineage-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lineage-stage-label {
+  font-size: 0.72em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--vscode-descriptionForeground);
+}
+.lineage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.lineage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-panel-border);
+  background: color-mix(in srgb, var(--vscode-editor-background) 80%, transparent);
+  color: var(--vscode-foreground);
+  text-decoration: none;
+  max-width: 100%;
+}
+.lineage-chip:hover {
+  border-color: var(--vscode-focusBorder);
+}
+.lineage-kind-dot {
+  font-size: 0.72em;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 0 5px;
+  border-radius: 999px;
+  color: #fff;
+}
+.lineage-kind-dot.kind-call { background: var(--vscode-charts-blue, #3794ff); }
+.lineage-kind-dot.kind-diary { background: var(--vscode-charts-purple, #b267e6); }
+.lineage-kind-dot.kind-spec { background: var(--vscode-badge-background, #5a5a5a); color: var(--vscode-badge-foreground, #fff); }
+.lineage-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lineage-chip-meta {
+  font-size: 0.82em;
+  color: var(--vscode-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.lineage-mini-map {
+  border: none;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.9em;
+  line-height: 1;
+}
+.lineage-mini-map:hover { color: var(--vscode-focusBorder); }
+.lineage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.lineage-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--vscode-panel-border) 75%, transparent);
+  background: color-mix(in srgb, var(--vscode-editor-background) 78%, transparent);
+}
+.lineage-row.is-muted { opacity: 0.76; }
+.lineage-row.is-tentative { border-style: dashed; }
+.lineage-row-title {
+  flex: 1;
+  min-width: 120px;
+  color: var(--vscode-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lineage-row-link {
+  flex: 1;
+  min-width: 120px;
+  color: var(--vscode-foreground);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lineage-row-link:hover {
+  color: var(--vscode-textLink-foreground);
+  text-decoration: underline;
+}
+.lineage-role {
+  font-size: 0.74em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.lineage-role-rework {
+  color: var(--vscode-charts-red, #f14c4c);
+  background: color-mix(in srgb, var(--vscode-charts-red, #f14c4c) 14%, transparent);
+}
+.lineage-role-old {
+  color: var(--vscode-descriptionForeground);
+  background: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+}
+.lineage-role-new {
+  color: var(--vscode-testing-iconPassed, #4caf50);
+  background: color-mix(in srgb, var(--vscode-testing-iconPassed, #4caf50) 14%, transparent);
+}
+.lineage-item-id {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-weight: 700;
+  font-size: 0.9em;
+  color: var(--vscode-textLink-foreground);
+}
+.lineage-chip-code code { background: transparent; padding: 0; }
+
+/* ── 2D Interactive Provenance Map Tab ────────────────────────────────────── */
+
+.graph-scope-slot { display: inline-flex; align-items: center; flex-shrink: 0; }
+.graph-scope-slot:empty { display: none; }
+.graph-controls .graph-scope-select { max-width: 240px; }
+
+.graph-stage {
+  position: relative;
+  width: 100%;
+  height: clamp(320px, calc(100vh - 360px), 620px);
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  overscroll-behavior: contain;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  background-color: color-mix(in srgb, var(--vscode-textCodeBlock-background) 50%, var(--vscode-editor-background));
+  background-image: radial-gradient(color-mix(in srgb, var(--vscode-foreground) 12%, transparent) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.graph-stage.is-panning { cursor: grabbing; }
+.graph-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+.graph-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  font-size: 0.86em;
+  color: var(--vscode-descriptionForeground);
+}
+.graph-col-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  fill: var(--vscode-descriptionForeground);
+  pointer-events: none;
+}
+
+.graph-marker-neutral { fill: color-mix(in srgb, var(--vscode-foreground) 45%, transparent); }
+.graph-marker-governs { fill: var(--vscode-testing-iconPassed, #4caf50); }
+.graph-marker-supersedes { fill: var(--vscode-charts-orange, #d18616); }
+.graph-marker-rework { fill: var(--vscode-charts-red, #f14c4c); }
+.graph-marker-inbox { fill: var(--vscode-charts-blue, #3794ff); }
+
+.graph-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--vscode-foreground) 28%, transparent);
+  stroke-width: 1.5;
+  transition: opacity 0.14s ease, stroke-width 0.14s ease;
+}
+.graph-edge.edge-governs { stroke: color-mix(in srgb, var(--vscode-testing-iconPassed, #4caf50) 70%, transparent); }
+.graph-edge.edge-supersedes { stroke: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 82%, transparent); stroke-width: 1.8; }
+.graph-edge.edge-moved-away { stroke: color-mix(in srgb, var(--vscode-charts-red, #f14c4c) 78%, transparent); stroke-dasharray: 5 3; }
+.graph-edge.edge-inbox-item { stroke: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 74%, transparent); }
+.graph-edge.edge-tentative { stroke-dasharray: 3 3; opacity: 0.65; }
+.graph-edge.edge-item-ref { stroke: color-mix(in srgb, var(--vscode-charts-purple, #b267e6) 72%, transparent); stroke-dasharray: 3 3; }
+
+.graph-node { cursor: pointer; transition: opacity 0.14s ease; }
+.graph-node:focus { outline: none; }
+.graph-node-bg {
+  fill: var(--vscode-editor-background);
+  stroke: var(--vscode-panel-border);
+  stroke-width: 1.25;
+  transition: stroke 0.14s ease, fill 0.14s ease;
+}
+.graph-node:focus-visible .graph-node-bg {
+  stroke: var(--vscode-focusBorder);
+  stroke-width: 1.8;
+}
+@media (hover: hover) {
+  .graph-node:hover .graph-node-bg {
+    stroke: var(--vscode-focusBorder);
+    stroke-width: 1.8;
+  }
+}
+.graph-node.is-focus .graph-node-bg {
+  stroke: var(--vscode-focusBorder);
+  stroke-width: 2;
+  fill: color-mix(in srgb, var(--vscode-focusBorder) 13%, var(--vscode-editor-background));
+}
+.graph-node.is-selected .graph-node-bg {
+  stroke: var(--vscode-focusBorder);
+  stroke-width: 2;
+}
+.graph-node.status-superseded,
+.graph-node.status-archived { opacity: 0.72; }
+.graph-node.status-superseded .graph-node-bg,
+.graph-node.status-missing .graph-node-bg { stroke-dasharray: 4 3; }
+
+.graph-node-topline { stroke-width: 2.2; stroke-linecap: round; stroke: var(--vscode-panel-border); }
+.graph-node.kind-source.status-call .graph-node-topline,
+.graph-node.kind-inbox.status-call .graph-node-topline,
+.graph-node.kind-decision.status-proposed .graph-node-topline { stroke: var(--vscode-charts-blue, #3794ff); }
+.graph-node.kind-source.status-diary .graph-node-topline,
+.graph-node.kind-inbox.status-diary .graph-node-topline,
+.graph-node.kind-item.status-future .graph-node-topline { stroke: var(--vscode-charts-purple, #b267e6); }
+.graph-node.kind-decision.status-accepted .graph-node-topline,
+.graph-node.kind-item.status-done .graph-node-topline { stroke: var(--vscode-testing-iconPassed, #4caf50); }
+.graph-node.kind-item.status-partial .graph-node-topline { stroke: var(--vscode-charts-orange, #d18616); }
+.graph-node.kind-item.status-rework .graph-node-topline,
+.graph-node.kind-decision.status-rejected .graph-node-topline,
+.graph-node.kind-decision.status-missing .graph-node-topline { stroke: var(--vscode-charts-red, #f14c4c); }
+.graph-node.is-focus .graph-node-topline { stroke: var(--vscode-focusBorder); }
+
+.graph-node-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  fill: var(--vscode-foreground);
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+.graph-node-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: var(--vscode-descriptionForeground);
+  text-transform: uppercase;
+}
+.graph-node.has-issues .graph-node-badge { fill: var(--vscode-editorWarning-foreground, #cca700); }
+.graph-node-sub {
+  font-size: 10.5px;
+  fill: var(--vscode-descriptionForeground);
+  font-family: var(--vscode-font-family);
+}
+
+.graph-svg.has-hover .graph-node:not(.is-highlighted),
+.graph-svg.has-selection-highlight .graph-node:not(.is-highlighted) { opacity: 0.2; }
+.graph-svg.has-hover .graph-edge:not(.is-highlighted),
+.graph-svg.has-selection-highlight .graph-edge:not(.is-highlighted) { opacity: 0.1; }
+.graph-svg.has-hover .graph-edge.is-highlighted,
+.graph-svg.has-selection-highlight .graph-edge.is-highlighted { opacity: 1; stroke-width: 2.3; }
+
+.graph-legend {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--vscode-panel-border);
+  background: color-mix(in srgb, var(--vscode-editor-background) 86%, transparent);
+  backdrop-filter: blur(8px);
+  font-size: 10.5px;
+  color: var(--vscode-descriptionForeground);
+  pointer-events: none;
+}
+.graph-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.leg-line { display: inline-block; width: 12px; height: 2px; border-radius: 1px; }
+.leg-governs { background: var(--vscode-testing-iconPassed, #4caf50); }
+.leg-supersedes { background: var(--vscode-charts-orange, #d18616); }
+.leg-rework { border-top: 2px dashed var(--vscode-charts-red, #f14c4c); height: 0; }
+.leg-inbox { background: var(--vscode-charts-blue, #3794ff); }
+
+.graph-zoom-controls {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--vscode-panel-border);
+  background: color-mix(in srgb, var(--vscode-editor-background) 88%, transparent);
+  backdrop-filter: blur(8px);
+}
+.graph-zoom-controls .btn-icon { width: 24px; height: 24px; font-size: 0.85em; }
+.graph-zoom-controls .btn-secondary { padding: 2px 8px; font-size: 0.76em; }
+.graph-zoom-pct {
+  min-width: 36px;
+  text-align: center;
+  font-size: 0.76em;
+  color: var(--vscode-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+}
+
+.graph-inspector {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--vscode-textCodeBlock-background) 65%, var(--vscode-editor-background));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.graph-inspector-empty {
+  font-size: 0.8em;
+  color: var(--vscode-descriptionForeground);
+  text-align: center;
+  padding: 10px;
+}
+.graph-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.graph-inspector-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.84em;
+}
+.graph-kind-tag {
+  font-size: 0.72em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--vscode-badge-background, #5a5a5a);
+  color: var(--vscode-badge-foreground, #fff);
+}
+.graph-kind-tag.kind-decision { background: var(--vscode-testing-iconPassed, #4caf50); color: #fff; }
+.graph-kind-tag.kind-inbox { background: var(--vscode-charts-purple, #b267e6); color: #fff; }
+.graph-kind-tag.kind-item { background: var(--vscode-charts-blue, #3794ff); color: #fff; }
+.graph-inspector-label { font-family: var(--vscode-editor-font-family, monospace); }
+.graph-inspector-pill {
+  font-size: 0.76em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--vscode-panel-border);
+  color: var(--vscode-descriptionForeground);
+}
+.graph-inspector-date,
+.graph-inspector-counts {
+  font-size: 0.8em;
+  color: var(--vscode-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+}
+.graph-inspector-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.graph-inspector-title { font-size: 0.88em; line-height: 1.4; color: var(--vscode-foreground); }
+.graph-inspector-sub { font-size: 0.78em; color: var(--vscode-descriptionForeground); }
+
+/* Touch-first ergonomics on phones & tablets (coarse pointer) */
+@media (pointer: coarse) {
+  .graph-zoom-controls { gap: 6px; padding: 6px; }
+  .graph-zoom-controls .btn-icon { width: 40px; height: 40px; font-size: 1.05em; }
+  .graph-zoom-controls .btn-secondary { min-height: 40px; padding: 0 12px; font-size: 0.84em; }
+  .graph-inspector-actions button { min-height: 36px; padding: 6px 12px; }
+  .btn-lineage, .btn-mention { min-width: 30px; height: 28px; }
+}
+
+/* Mobile portrait & narrow viewport map ergonomics */
+@media (max-width: 480px) {
+  .graph-stage { height: clamp(280px, 52vh, 500px); }
+  .graph-legend { display: none; }
+  .graph-controls { flex-direction: column; align-items: stretch; }
+  .graph-controls .graph-scope-slot,
+  .graph-controls .graph-scope-select { width: 100%; max-width: none; }
+  .graph-inspector-head { flex-direction: column; align-items: flex-start; }
+  .graph-inspector-actions { width: 100%; }
+}
+
+/* ── Inline Schema v2 & ADR Validation Banner (VS Code + IDE hosts) ───────── */
+
+#oitValidationBanner {
+  margin: 0 0 12px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--vscode-panel-border);
+  background: color-mix(in srgb, var(--vscode-textCodeBlock-background) 80%, var(--vscode-editor-background));
+  font-size: 0.86em;
+}
+#oitValidationBanner[hidden] { display: none !important; }
+.oit-val-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+.oit-val-list {
+  margin: 8px 0 0 0;
+  padding-left: 18px;
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.oit-val-err { color: var(--vscode-errorForeground, #f48771); }
+.oit-val-warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+.oit-val-dismiss { padding: 2px 8px; font-size: 0.82em; }
 
 /* ── Clickable markdown links ─────────────────────────────────────────────── */
 

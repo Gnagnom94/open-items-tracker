@@ -14,6 +14,22 @@ import {
   type DecisionViewState, type DecisionViewEnv,
 } from './decisionView';
 import { renderInboxView, bindInboxView, DEFAULT_INBOX_STATE, type InboxViewState } from './inboxView';
+import {
+  buildProvenanceGraph,
+  itemNodeId,
+  type GraphNode,
+  type ProvenanceGraph,
+} from '../shared/provenanceGraph';
+import { LINEAGE_ICON_SVG, hasItemProvenance, renderItemLineagePanel } from './lineageView';
+import {
+  createDefaultGraphState,
+  fitGraphView,
+  handleGraphKeydown,
+  mountGraphView,
+  unmountGraphView,
+  type GraphViewEnv,
+  type GraphViewState,
+} from './graphView';
 
 // ── Init data (injected by the extension host in a <script> tag) ─────────────
 
@@ -37,9 +53,12 @@ let isSubDrag = false;
 let activeTab = 'items';
 let decisionState: DecisionViewState = Object.assign({}, DEFAULT_DECISION_STATE);
 let inboxState: InboxViewState = Object.assign({}, DEFAULT_INBOX_STATE);
+let graphState: GraphViewState = createDefaultGraphState();
+let graphBacklogKey = '';
+let currentGraph: ProvenanceGraph | null = null;
 
 function saveState(): void {
-  vscode.setState({ currentSort, activeFilter, activeEvidence, activeTab, decisionState, inboxState });
+  vscode.setState({ currentSort, activeFilter, activeEvidence, activeTab, decisionState, inboxState, graphState, graphBacklogKey });
 }
 
 /** True when the rendered document declares schema v2 (provenance metadata). */
@@ -217,6 +236,11 @@ function renderItem(item: OpenItem, origIdx: number): string {
   const mentionBtn = canMention
     ? '<button class="btn-mention' + (selectedContextSet().has(itemCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="item" data-ctx-key="' + esc(itemCtxKey) + '" data-raw="' + rawKey + '" title="Attach or remove @ context pill in chat">@</button>'
     : '';
+  const iNodeId = itemNodeId(item);
+  const itemHasLineage = Boolean(currentGraph && hasItemProvenance(currentGraph, iNodeId));
+  const lineageBtn = (isV2() || itemHasLineage)
+    ? '<button type="button" class="btn-lineage' + (itemHasLineage ? ' has-lineage' : '') + '" data-node-id="' + esc(iNodeId) + '" aria-label="Show provenance chain" aria-expanded="false" title="Show provenance chain (sources, decisions, inbox)">' + LINEAGE_ICON_SVG + '</button>'
+    : '';
 
   return (
     '<li class="item' + gitClass + '" data-id="' + esc(item.id || '') + '" data-status="' + item.status + '" data-evidence="' + (item.evidence || 'none') + '" data-raw="' + rawKey + '" data-text="' + esc(item.text) + '" data-orig-idx="' + origIdx + '">' +
@@ -233,6 +257,7 @@ function renderItem(item: OpenItem, origIdx: number): string {
     '</div>' +
     noteHtml +
     '</div>' +
+    lineageBtn +
     mentionBtn +
     ((isV2() || canMention)
       ? '<button class="btn-item-menu" title="Actions for this item">&#8943;</button>'
@@ -257,7 +282,7 @@ function renderItems(items: OpenItem[], parentRaw: string): string {
         '<li class="item git-deleted" data-status="deleted">' +
         '<span class="git-deleted-indicator" title="Deleted in Git">&#10005;</span>' +
         '<div class="item-body">' +
-        '<div class="item-text done" style="color: var(--vscode-errorForeground, #f48771);">' +
+        '<div class="item-text done">' +
         '<del class="git-diff-del">' + esc(delItem.text) + '</del>' +
         (delItem.note ? '<div class="item-note"><del class="git-diff-del">' + esc(delItem.note) + '</del></div>' : '') +
         '</div>' +
@@ -325,7 +350,7 @@ function renderModuleCard(mod: Module, idx: number, settings: ExtensionSettings)
     '<div class="module-meta">' +
     (mod.isArchive
       ? '<span class="module-count">' + (mod.items.length + mod.subSections.reduce(function (n, s) { return n + s.items.length; }, 0)) + ' archived</span>'
-      : '<div class="mini-progress"><div class="mini-progress-fill" style="width:' + pct + '%"></div></div>' +
+      : '<div class="mini-progress"><div class="mini-progress-fill" data-pct="' + pct + '"></div></div>' +
         '<span class="module-count">' + ms.done + '/' + ms.total + '</span>') +
     '<span class="chevron">&#9660;</span>' +
     '</div>' +
@@ -623,9 +648,29 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   activeTab = (state.activeTab as string) || 'items';
   decisionState = Object.assign({}, DEFAULT_DECISION_STATE, state.decisionState as DecisionViewState | undefined);
   inboxState = Object.assign({}, DEFAULT_INBOX_STATE, state.inboxState as InboxViewState | undefined);
+  const nextBacklogKey = (initData.activeWorkspaceRoot || '') + '|' + (data.filePath || initData.activeBacklogPath || '');
+  const savedBacklogKey = (state.graphBacklogKey as string) || '';
+  const sameBacklog = !savedBacklogKey || savedBacklogKey === nextBacklogKey;
+  const savedGraph = sameBacklog ? (state.graphState as Partial<GraphViewState> | undefined) : undefined;
+  graphBacklogKey = nextBacklogKey;
+  graphState = Object.assign(createDefaultGraphState(), savedGraph || {}, {
+    visibleKinds: Object.assign(
+      { source: true, decision: true, inbox: true, item: true },
+      savedGraph && savedGraph.visibleKinds ? savedGraph.visibleKinds : {}
+    ),
+  });
+  currentGraph = buildProvenanceGraph(data, register(), inboxEntries());
+  if (graphState.focusNodeId && !currentGraph.nodesById.has(graphState.focusNodeId)) {
+    graphState.focusNodeId = undefined;
+  }
+  if (graphState.selectedNodeId && !currentGraph.nodesById.has(graphState.selectedNodeId)) {
+    graphState.selectedNodeId = undefined;
+  }
 
   const app = document.getElementById('app');
   if (!app) { return; }
+  const prevMapPanel = document.getElementById('tabMap');
+  if (prevMapPanel) { unmountGraphView(prevMapPanel); }
 
   // Apply font size from settings
   document.body.style.fontSize = settings.fontSize + 'px';
@@ -684,11 +729,11 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
 
   const canMentionHeader = isChatContextEnabled();
   const isGlobalSurface = Boolean(initData && initData.surfaceKind === 'global');
-  if (isAntigravity && data.filePath) {
+  if (data.filePath) {
     html += '<button class="btn-secondary" id="validateBacklogBtn" title="Validate Schema v2 rules, links, and ADR register">Check</button>';
-    if (canMentionHeader) {
-      html += '<button class="btn-secondary" id="sendSummaryChatBtn" title="Attach backlog summary pill to chat">Chat &#8599;</button>';
-    }
+  }
+  if (isAntigravity && data.filePath && canMentionHeader) {
+    html += '<button class="btn-secondary" id="sendSummaryChatBtn" title="Attach backlog summary pill to chat">Chat &#8599;</button>';
   }
   if (data.filePath && !isGlobalSurface) { html += '<button class="btn-secondary" id="openFileBtn">Raw &#8599;</button>'; }
   html += '</div></div>';
@@ -741,6 +786,7 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     html += '<button type="button" class="tab-btn" role="tab" data-tab="decisions">Decisions <span class="tab-count">' + reg.decisions.length + '</span>' +
       (decisionIssues ? '<span class="tab-warn" title="' + decisionIssues + ' register issues">⚠</span>' : '') + '</button>';
     html += '<button type="button" class="tab-btn" role="tab" data-tab="inbox">Inbox <span class="tab-count">' + pendingInbox + '</span></button>';
+    html += '<button type="button" class="tab-btn" role="tab" data-tab="map">Map</button>';
     html += '</div>';
   } else {
     activeTab = 'items';
@@ -763,7 +809,7 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   html += '<span class="coverage-label">' + covLabel + '</span>';
   html += '<strong class="coverage-pct pct-color">' + pct + '%</strong>';
   html += '<span class="coverage-ratio">' + covRatio + '</span>';
-  html += '<div class="progress-wrap"><div class="progress-bar" style="width:' + pct + '%"></div></div>';
+  html += '<div class="progress-wrap"><div class="progress-bar" data-pct="' + pct + '"></div></div>';
   if (v2 && s.issues > 0) {
     html += '<span class="issues-summary" title="Items with line-level issues (hover ⚠ on an item). Run the skill\'s check_open_items.py for full validation.">⚠ ' + s.issues + (s.issues === 1 ? ' issue' : ' issues') + '</span>';
   }
@@ -838,9 +884,13 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   if (showTabs) {
     html += '<div class="tab-panel" id="tabDecisions"></div>';
     html += '<div class="tab-panel" id="tabInbox"></div>';
+    html += '<div class="tab-panel" id="tabMap"></div>';
   }
 
   app.innerHTML = html;
+  app.querySelectorAll<HTMLElement>('[data-pct]').forEach(function (el) {
+    el.style.width = (el.getAttribute('data-pct') || '0') + '%';
+  });
 
   // restore sort + filter (fallback to 'all' if stored filter has no visible button)
   const sortSelect = document.getElementById('sortSelect') as HTMLSelectElement | null;
@@ -877,7 +927,7 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   // @ context selection buttons (Antigravity MCP App)
   grid.addEventListener('click', function (e) {
     const btn = (e.target as HTMLElement).closest('.btn-mention') as HTMLElement | null;
-    if (!btn) { return; }
+    if (!btn || !btn.getAttribute('data-ctx-kind')) { return; }
     e.preventDefault();
     e.stopPropagation();
     const kind = btn.getAttribute('data-ctx-kind');
@@ -1119,7 +1169,7 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   // tabs
   function showTab(tab: string): void {
     activeTab = tab;
-    const panels: Record<string, string> = { items: 'tabItems', decisions: 'tabDecisions', inbox: 'tabInbox' };
+    const panels: Record<string, string> = { items: 'tabItems', decisions: 'tabDecisions', inbox: 'tabInbox', map: 'tabMap' };
     Object.keys(panels).forEach(function (key) {
       const el = document.getElementById(panels[key]);
       if (el) { el.style.display = key === tab ? '' : 'none'; }
@@ -1129,6 +1179,10 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
       b.classList.toggle('active', isAct);
       b.setAttribute('aria-selected', String(isAct));
     });
+    if (tab === 'map') {
+      const mapEl = document.getElementById('tabMap');
+      if (mapEl) { requestAnimationFrame(function () { fitGraphView(mapEl); }); }
+    }
     saveState();
   }
   showTab(document.getElementById('tabDecisions') ? activeTab : 'items');
@@ -1155,6 +1209,56 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     showTab('decisions');
   }
 
+  function openInMap(nodeId: string): void {
+    if (!document.getElementById('tabMap')) { return; }
+    graphState.focusNodeId = nodeId;
+    graphState.selectedNodeId = nodeId;
+    saveState();
+    renderMapTab();
+    showTab('map');
+  }
+
+  function mentionGraphNode(node: GraphNode): void {
+    if (node.kind === 'item') {
+      const item = allItems(data).filter(function (i) { return (node.rawLine && i.rawLine === node.rawLine) || i.id === node.rawRef; })[0];
+      if (!item) { return; }
+      post('toggleContextSelection', {
+        kind: 'item',
+        key: 'item:' + (item.id || item.rawLine),
+        itemId: item.id,
+        rawLine: item.rawLine,
+        text: item.text,
+        status: item.status,
+        evidence: item.evidence,
+        note: item.note,
+        adrRefs: item.adrRefs,
+      });
+    } else if (node.kind === 'decision') {
+      const dec = decisionById(node.rawRef);
+      if (!dec) { return; }
+      post('toggleContextSelection', {
+        kind: 'decision',
+        key: 'decision:' + dec.id,
+        id: dec.id,
+        title: dec.title,
+        status: dec.status,
+      });
+    } else if (node.kind === 'inbox') {
+      const entry = inboxEntries().filter(function (e) { return e.key === node.rawRef; })[0];
+      if (!entry) { return; }
+      post('toggleContextSelection', {
+        kind: 'inbox',
+        key: 'inbox:' + entry.key,
+        entryKey: entry.key,
+        text: entry.text,
+        sourceLabel: entry.sourceLabel,
+        sourcePath: entry.sourcePath,
+        line: entry.line,
+        inboxKind: entry.kind,
+      });
+    }
+  }
+
   // Decisions tab
   const decisionEnv: DecisionViewEnv = {
     register: register(),
@@ -1164,6 +1268,7 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     allowContextSelect: isChatContextEnabled(),
     selectedContextKeys: selectedContextSet(),
     onFocusItem: focusItem,
+    onOpenMap: openInMap,
     onStateChange: function (next) { decisionState = next; saveState(); },
   };
   function renderDecisionsTab(): void {
@@ -1182,6 +1287,7 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     allowContextSelect: isChatContextEnabled(),
     selectedContextKeys: selectedContextSet(),
     onFocusItem: focusItem,
+    onOpenMap: openInMap,
     onStateChange: saveState,
   };
   const inboxPanel = document.getElementById('tabInbox');
@@ -1190,6 +1296,108 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     bindInboxView(inboxPanel, inboxEnv, inboxState);
   }
 
+  // 2D Map tab
+  const graphEnv: GraphViewEnv = {
+    graph: currentGraph,
+    modules: data.modules,
+    allowContextSelect: isChatContextEnabled(),
+    selectedContextKeys: selectedContextSet(),
+    onFocusItem: focusItem,
+    onOpenDecision: openDecision,
+    onFocusInbox: function (key) { focusInboxEntry(key); },
+    onMentionNode: mentionGraphNode,
+    onStateChange: function (next) { graphState = next; saveState(); },
+  };
+  function renderMapTab(): void {
+    graphEnv.selectedContextKeys = selectedContextSet();
+    const panel = document.getElementById('tabMap');
+    if (!panel) { return; }
+    mountGraphView(panel, graphEnv, graphState, renderMapTab);
+  }
+  renderMapTab();
+
+  // Item contextual provenance drawer (Lineage)
+  grid.addEventListener('click', function (e) {
+    const btn = (e.target as HTMLElement).closest('.btn-lineage') as HTMLElement | null;
+    if (!btn) { return; }
+    e.stopPropagation();
+    const li = btn.closest('.item') as HTMLElement | null;
+    if (!li || !currentGraph) { return; }
+    const existing = li.querySelector('.item-lineage-panel');
+    document.querySelectorAll('.item-lineage-panel, .item-menu-panel').forEach(function (p) { p.remove(); });
+    document.querySelectorAll('.btn-lineage.is-open').forEach(function (b) {
+      b.classList.remove('is-open');
+      b.setAttribute('aria-expanded', 'false');
+    });
+    if (existing) { return; }
+    const nodeId = btn.getAttribute('data-node-id') || '';
+    btn.classList.add('is-open');
+    btn.setAttribute('aria-expanded', 'true');
+    li.insertAdjacentHTML('beforeend', renderItemLineagePanel(currentGraph, nodeId, {
+      allowContextSelect: isChatContextEnabled(),
+      selectedContextKeys: selectedContextSet(),
+      schemaV2: isV2(),
+    }));
+  });
+
+  grid.addEventListener('click', function (e) {
+    const actEl = (e.target as HTMLElement).closest('.item-lineage-panel [data-lineage-act]') as HTMLElement | null;
+    if (!actEl) { return; }
+    e.preventDefault();
+    e.stopPropagation();
+    const panel = actEl.closest('.item-lineage-panel') as HTMLElement;
+    const li = panel.closest('.item') as HTMLElement | null;
+    switch (actEl.getAttribute('data-lineage-act')) {
+      case 'close':
+        panel.remove();
+        if (li) {
+          const btnL = li.querySelector('.btn-lineage');
+          btnL?.classList.remove('is-open');
+          btnL?.setAttribute('aria-expanded', 'false');
+        }
+        break;
+      case 'open-map': {
+        const nid = actEl.getAttribute('data-node-id') || panel.getAttribute('data-lineage-root') || '';
+        if (nid) { openInMap(nid); }
+        break;
+      }
+      case 'focus-inbox': {
+        const key = actEl.getAttribute('data-inbox-key') || '';
+        if (key) { focusInboxEntry(key); }
+        break;
+      }
+      case 'focus-item': {
+        const label = actEl.getAttribute('data-label') || '';
+        if (label) { focusItem(label); }
+        break;
+      }
+      case 'mention-decision': {
+        const did = actEl.getAttribute('data-id') || '';
+        const dec = decisionById(did);
+        if (dec) {
+          post('toggleContextSelection', {
+            kind: 'decision',
+            key: 'decision:' + dec.id,
+            id: dec.id,
+            title: dec.title,
+            status: dec.status,
+          });
+        }
+        break;
+      }
+      case 'open-menu': {
+        panel.remove();
+        if (li) {
+          const btnL = li.querySelector('.btn-lineage');
+          btnL?.classList.remove('is-open');
+          btnL?.setAttribute('aria-expanded', 'false');
+          li.insertAdjacentHTML('beforeend', renderItemMenu(decodeURIComponent(li.getAttribute('data-raw') || '')));
+        }
+        break;
+      }
+    }
+  });
+
   // Item ⋯ menu: decisions from the item side
   grid.addEventListener('click', function (e) {
     const btn = (e.target as HTMLElement).closest('.btn-item-menu') as HTMLElement | null;
@@ -1197,7 +1405,11 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     e.stopPropagation();
     const li = btn.closest('.item') as HTMLElement;
     const open = li.querySelector('.item-menu-panel');
-    document.querySelectorAll('.item-menu-panel').forEach(function (p) { p.remove(); });
+    document.querySelectorAll('.item-menu-panel, .item-lineage-panel').forEach(function (p) { p.remove(); });
+    document.querySelectorAll('.btn-lineage.is-open').forEach(function (b) {
+      b.classList.remove('is-open');
+      b.setAttribute('aria-expanded', 'false');
+    });
     if (open) { return; }
     li.insertAdjacentHTML('beforeend', renderItemMenu(decodeURIComponent(li.getAttribute('data-raw') || '')));
   });
@@ -1295,7 +1507,9 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
 
   const focus = initData.focus;
   if (focus) {
-    if (focus.decisionId) {
+    if (focus.graphNodeId) {
+      openInMap(focus.graphNodeId);
+    } else if (focus.decisionId) {
       openDecision(focus.decisionId);
       if (focus.highlightLabel) { highlightDecisionTarget(focus.decisionId, focus.highlightLabel); }
     } else if (focus.inboxKey) {
@@ -1418,6 +1632,7 @@ function renderDecisionPage(): void {
     schemaV2: initData.data.schemaVersion === 2,
     standalone: true,
     onFocusItem: function (label) { post('revealItem', { itemId: label }); },
+    onOpenMap: function (nodeId) { post('revealMap', { graphNodeId: nodeId }); },
     onStateChange: function () { /* single decision: no list state */ },
   };
   app.innerHTML = '<div class="decision-page">' + renderDetail(decision, env) + '</div>';
@@ -1425,12 +1640,110 @@ function renderDecisionPage(): void {
 }
 
 
-// ── Window keydown listener (Undo/Redo) ──────────────────────────────────────
+// ── Host message listener (Validation Report in VS Code / IDE extension) ─────
+
+interface HostValidationFinding {
+  level: 'error' | 'warning';
+  code: string;
+  message: string;
+  line?: number;
+  suggestion?: string;
+}
+
+interface HostValidationReport {
+  ok: boolean;
+  errorCount: number;
+  warningCount: number;
+  findings: HostValidationFinding[];
+}
+
+function renderHostValidationBanner(report: HostValidationReport): void {
+  const app = document.getElementById('app');
+  if (!app) { return; }
+  let banner = document.getElementById('oitValidationBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'oitValidationBanner';
+    const topbar = app.querySelector('.topbar');
+    if (topbar && topbar.nextSibling) {
+      app.insertBefore(banner, topbar.nextSibling);
+    } else {
+      app.prepend(banner);
+    }
+  }
+  banner.hidden = false;
+
+  const summary = report.ok && report.warningCount === 0
+    ? 'Validation passed: 0 errors, 0 warnings.'
+    : 'Validation: ' + report.errorCount + ' error(s), ' + report.warningCount + ' warning(s).';
+
+  const backlogPath = initData && initData.data && initData.data.filePath;
+  const listHtml = report.findings && report.findings.length > 0
+    ? '<ul class="oit-val-list">' + report.findings.slice(0, 30).map(function (f) {
+        const cls = f.level === 'error' ? 'oit-val-err' : 'oit-val-warn';
+        const linePart = f.line
+          ? (backlogPath
+              ? '<a href="#" class="item-link oit-val-line-link" data-link-target="' + esc('file:///' + backlogPath.replace(/\\/g, '/').replace(/^\/+/, '') + '#L' + f.line) + '">L' + f.line + '</a>: '
+              : 'L' + f.line + ': ')
+          : '';
+        const hint = f.suggestion ? ' (' + esc(f.suggestion) + ')' : '';
+        return '<li class="' + cls + '"><strong>[' + esc(f.code) + ']</strong> ' + linePart + esc(f.message) + hint + '</li>';
+      }).join('') + '</ul>'
+    : '';
+
+  banner.innerHTML =
+    '<div class="oit-val-head">' +
+    '<span>' + esc(summary) + '</span>' +
+    '<button type="button" class="btn-secondary oit-val-dismiss" id="oitValDismissBtn">Dismiss</button>' +
+    '</div>' +
+    listHtml;
+
+  const dismiss = document.getElementById('oitValDismissBtn');
+  if (dismiss) {
+    dismiss.addEventListener('click', function () { banner!.hidden = true; });
+  }
+  banner.querySelectorAll<HTMLElement>('.oit-val-line-link').forEach(function (link) {
+    link.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      const target = link.getAttribute('data-link-target');
+      if (target) { vscode.postMessage({ command: 'openLink', target: target }); }
+    });
+  });
+}
+
+window.addEventListener('message', function (event) {
+  const msg = event.data as { command?: string; report?: HostValidationReport } | undefined;
+  if (msg && msg.command === 'validationReport' && msg.report) {
+    renderHostValidationBanner(msg.report);
+  }
+});
+
+// ── Window keydown listener (Undo/Redo + Escape close drawer) ────────────────
 
 window.addEventListener('keydown', function (e) {
   const target = e.target as HTMLElement;
-  const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+  const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
   if (isInput) { return; }
+
+  if (activeTab === 'map') {
+    const mapEl = document.getElementById('tabMap');
+    if (mapEl && handleGraphKeydown(mapEl, e)) {
+      return;
+    }
+  }
+
+  if (e.key === 'Escape' && activeTab === 'items') {
+    const openPanels = document.querySelectorAll('.item-lineage-panel, .item-menu-panel');
+    if (openPanels.length > 0) {
+      e.preventDefault();
+      openPanels.forEach(function (p) { p.remove(); });
+      document.querySelectorAll('.btn-lineage.is-open').forEach(function (b) {
+        b.classList.remove('is-open');
+        b.setAttribute('aria-expanded', 'false');
+      });
+      return;
+    }
+  }
 
   const isUndo = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey;
   const isRedo = (e.ctrlKey || e.metaKey) && (

@@ -5,7 +5,9 @@
 // source line, so an entry never comes back.
 
 import type { InboxEntry, Module, OpenItem } from '../shared/types';
+import { inboxNodeId } from '../shared/provenanceGraph';
 import { esc, post, handleLinkClick } from './dom';
+import { LINEAGE_ICON_SVG } from './lineageView';
 
 export interface InboxViewState {
   kind: string;
@@ -21,6 +23,7 @@ export interface InboxViewEnv {
   allowContextSelect?: boolean;
   selectedContextKeys?: ReadonlySet<string>;
   onFocusItem(label: string): void;
+  onOpenMap?(nodeId: string): void;
   onStateChange(state: InboxViewState): void;
 }
 
@@ -98,12 +101,21 @@ function renderEntry(e: InboxEntry, modules: Module[], env?: InboxViewEnv): stri
     badges.push('<a href="#" class="inbox-similar" data-act="focus-item" data-label="' + esc(e.similarItemId) + '" title="Similar text: check before importing">≈ ' +
       esc(e.similarItemId) + ' (' + Math.round((e.similarity || 0) * 100) + '%)</a>');
   }
+  const rightBtns: string[] = [];
+  if (env && env.onOpenMap && !e.discarded) {
+    rightBtns.push(
+      '<button type="button" class="btn-lineage has-lineage" data-act="open-map" data-node-id="' + esc(inboxNodeId(e.key)) + '" aria-label="Inspect inbox provenance in 2D Map" title="Inspect provenance in 2D Map">' + LINEAGE_ICON_SVG + '</button>'
+    );
+  }
   if (env && env.allowContextSelect) {
     const ctxKey = 'inbox:' + e.key;
     const selCls = env.selectedContextKeys && env.selectedContextKeys.has(ctxKey) ? ' is-selected' : '';
-    badges.push(
-      '<button class="btn-mention inbox-mention-btn' + selCls + '" data-act="mention-inbox" data-ctx-key="' + esc(ctxKey) + '" title="Toggle @ mention in Antigravity chat">@</button>'
+    rightBtns.push(
+      '<button type="button" class="btn-mention' + selCls + '" data-act="mention-inbox" data-ctx-key="' + esc(ctxKey) + '" title="Toggle @ mention in Antigravity chat">@</button>'
     );
+  }
+  if (rightBtns.length > 0) {
+    badges.push('<span class="inbox-badge-actions">' + rightBtns.join('') + '</span>');
   }
 
   const actions = isHandled(e) ? '' :
@@ -255,6 +267,12 @@ export function bindInboxView(root: HTMLElement, env: InboxViewEnv, state: Inbox
         state.showHandled = !state.showHandled;
         syncFilterUi();
         refreshRows();
+        break;
+      case 'open-map':
+        e.stopPropagation();
+        if (env.onOpenMap && entry) {
+          env.onOpenMap(inboxNodeId(entry.key));
+        }
         break;
       case 'mention-inbox':
         e.stopPropagation();

@@ -4,7 +4,9 @@
 // the file and re-renders.
 
 import type { Decision, DecisionRegister, OpenItem } from '../shared/types';
+import { decisionNodeId } from '../shared/provenanceGraph';
 import { esc, renderMarkdownBlock, startInlineEdit, showAddInput, post, handleLinkClick } from './dom';
+import { LINEAGE_ICON_SVG } from './lineageView';
 
 export interface DecisionViewState {
   openId?: string;
@@ -25,6 +27,7 @@ export interface DecisionViewEnv {
   allowContextSelect?: boolean;
   selectedContextKeys?: ReadonlySet<string>;
   onFocusItem(label: string): void;
+  onOpenMap?(nodeId: string): void;
   onStateChange(state: DecisionViewState): void;
 }
 
@@ -78,6 +81,9 @@ function renderListRows(env: DecisionViewEnv, state: DecisionViewState): string 
     const mentionBtn = env.allowContextSelect
       ? '<button class="btn-mention' + mentionSelected + '" data-act="mention-decision" data-ctx-key="' + esc(ctxKey) + '" data-id="' + esc(d.id) + '" title="Toggle @ mention in Antigravity chat">@</button>'
       : '';
+    const mapBtn = !env.standalone && env.onOpenMap
+      ? '<button type="button" class="btn-lineage has-lineage" data-act="open-map" data-node-id="' + esc(decisionNodeId(d.id)) + '" aria-label="Inspect ' + esc(d.id) + ' chain in 2D Map" title="Inspect decision chain in 2D Map">' + LINEAGE_ICON_SVG + '</button>'
+      : '';
     return '<div class="decision-row decision-' + d.status + '" data-act="open" data-id="' + esc(d.id) + '" tabindex="0">' +
       '<span class="decision-id">' + esc(d.id) + '</span>' +
       '<span class="decision-status status-' + d.status + '">' + esc(d.status) + '</span>' +
@@ -86,6 +92,7 @@ function renderListRows(env: DecisionViewEnv, state: DecisionViewState): string 
       (d.date ? '<span class="decision-date">' + esc(d.date) + '</span>' : '') +
       '<span class="decision-count" title="Backlog items governed">' + d.governs.length + ' item' + (d.governs.length === 1 ? '' : 's') + '</span>' +
       (d.issues.length ? '<span class="decision-issue-badge" title="' + esc(d.issues.join('\n')) + '">⚠ ' + d.issues.length + '</span>' : '') +
+      mapBtn +
       mentionBtn +
       '</span></div>';
   }).join('');
@@ -220,6 +227,9 @@ export function renderDetail(d: Decision, env: DecisionViewEnv): string {
     const ctxKey = 'decision:' + d.id;
     const mentionSelected = env.selectedContextKeys && env.selectedContextKeys.has(ctxKey) ? ' is-selected' : '';
     html += '<button class="btn-secondary btn-mention-pill' + mentionSelected + '" data-act="mention-decision" data-ctx-key="' + esc(ctxKey) + '" data-id="' + esc(d.id) + '" title="Toggle @ mention in Antigravity chat">@ Chat</button>';
+  }
+  if (env.onOpenMap) {
+    html += '<button type="button" class="btn-secondary" data-act="open-map" data-node-id="' + esc(decisionNodeId(d.id)) + '" title="Inspect provenance in 2D Map">Map ↗</button>';
   }
   if (!env.standalone) { html += '<button class="btn-secondary" data-act="open-editor" title="Open in its own editor tab">Open ↗</button>'; }
   html += '<button class="btn-secondary" data-act="open-text" title="Open the markdown source">Source ↗</button>';
@@ -381,6 +391,12 @@ export function bindDecisionsView(root: HTMLElement, env: DecisionViewEnv, state
         setState({ openId: undefined }); rerender(); break;
       case 'new':
         showAddInput(act.parentElement!, 'Decision title…', function (title) { post('createDecision', { title: title }); });
+        break;
+      case 'open-map':
+        e.stopPropagation();
+        if (env.onOpenMap) {
+          env.onOpenMap(act.getAttribute('data-node-id') || decisionNodeId(id));
+        }
         break;
       case 'focus-item':
         e.preventDefault(); env.onFocusItem(act.getAttribute('data-label') || ''); break;
