@@ -2,7 +2,8 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { resolvePieceMarkdown, StagedContextStore } from '../antigravity/stagedContextStore';
+import { ActivityBus } from '../antigravity/activityBus';
+import { formatPieceForModelContext, resolvePieceMarkdown, StagedContextStore } from '../antigravity/stagedContextStore';
 import { PluginStateStore, TrackerSession } from '../antigravity/trackerSession';
 
 suite('Staged @ Context, Micro-Sections & PreInvocation Consumption Test Suite', () => {
@@ -153,6 +154,23 @@ suite('Staged @ Context, Micro-Sections & PreInvocation Consumption Test Suite',
       customMarkdown: 'All clean.',
     });
     assert.ok(valMd.includes('Validation (0 errors)'));
+
+    const itemCtx = formatPieceForModelContext(session, [tmpDir], undefined, {
+      key: 'item:FR-API-004',
+      kind: 'item',
+      shortLabel: 'FR-API-004',
+      itemId: 'FR-API-004',
+      comment: 'Usare prefisso sk_live_',
+    });
+    const [previewPart, dataPart] = itemCtx.split('\n---\n');
+    assert.ok(previewPart.startsWith('[Open Item] FR-API-004:'));
+    assert.ok(previewPart.includes('Stato: open · Evidenza: Spec · ADR: ADR-0001'));
+    assert.ok(previewPart.includes('Nota utente: "Usare prefisso sk_live_"'));
+    assert.ok(!previewPart.includes('`'), 'Hover preview must not contain raw backticks');
+    assert.ok(!previewPart.includes('oit://'), 'Hover preview must not contain raw URIs');
+    assert.ok(dataPart && dataPart.includes('AGENT CONTEXT DATA'));
+    assert.ok(dataPart.includes(`workspaceRoot: ${tmpDir}`));
+    assert.ok(dataPart.includes('rest_framework_api_key'));
   });
 
   test('consumeForPreInvocation supports one-shot consumption, workspace fallback for new chats, and anti-loop guard', () => {
@@ -262,5 +280,131 @@ suite('Staged @ Context, Micro-Sections & PreInvocation Consumption Test Suite',
     assert.ok(secondTurn);
     assert.strictEqual(secondTurn.consumed, false);
     assert.ok(secondTurn.systemMessage.includes('Vincolo fisso per tutta la sessione'));
+  });
+
+  test('consumeTurnForMcpApp clears non-pinned bundles and preserves pinned ones', () => {
+    store.saveBundleState({
+      session,
+      workspaceInputs: [tmpDir],
+      pinned: false,
+      entries: [
+        {
+          key: 'item:FR-API-004',
+          kind: 'item',
+          shortLabel: 'FR-API-004',
+          title: 'FR-API-004: API key support',
+          itemId: 'FR-API-004',
+        },
+      ],
+      draftEntries: [],
+    });
+
+    const cleared = store.consumeTurnForMcpApp({ workspacePaths: [tmpDir] });
+    assert.ok(cleared);
+    assert.strictEqual(cleared.consumed, true);
+    assert.deepStrictEqual(cleared.attachedLabels, ['FR-API-004']);
+    assert.strictEqual(store.consumeTurnForMcpApp({ workspacePaths: [tmpDir] }), null);
+
+    store.saveBundleState({
+      session,
+      workspaceInputs: [tmpDir],
+      pinned: true,
+      entries: [
+        {
+          key: 'decision:ADR-0001',
+          kind: 'decision',
+          shortLabel: 'ADR-0001',
+          decisionId: 'ADR-0001',
+        },
+      ],
+      draftEntries: [],
+    });
+
+    const kept = store.consumeTurnForMcpApp({ workspacePaths: [tmpDir] });
+    assert.ok(kept);
+    assert.strictEqual(kept.consumed, false);
+    assert.deepStrictEqual(kept.attachedLabels, ['ADR-0001']);
+    assert.ok(store.getBundle(undefined, tmpDir)?.entries.length === 1);
+  });
+
+  test('recordAndCheckNewTurn ignores mid-turn tool-loop PreInvocation calls and fires only on new user turns', () => {
+    // Turn 1 starts
+    assert.strictEqual(
+      store.recordAndCheckNewTurn({ conversationId: 'conv-loop', initialNumSteps: 1, invocationNum: 0, lastUserInput: 'First prompt' }),
+      true
+    );
+    // Subsequent LLM invocations inside Turn 1 (while agent is working) must NOT be treated as new turns
+    assert.strictEqual(
+      store.recordAndCheckNewTurn({ conversationId: 'conv-loop', initialNumSteps: 1, invocationNum: 1, lastUserInput: 'First prompt' }),
+      false
+    );
+    assert.strictEqual(
+      store.recordAndCheckNewTurn({ conversationId: 'conv-loop', initialNumSteps: 1, invocationNum: 2, lastUserInput: 'First prompt' }),
+      false
+    );
+    // Turn 2 starts with higher initialNumSteps (even if user typed the same text)
+    assert.strictEqual(
+      store.recordAndCheckNewTurn({ conversationId: 'conv-loop', initialNumSteps: 9, invocationNum: 3, lastUserInput: 'First prompt' }),
+      true
+    );
+    // Mid-turn bootstrap on a brand-new conversation key with invocationNum > 1 does not clear
+    assert.strictEqual(
+      store.recordAndCheckNewTurn({ conversationId: 'conv-mid', initialNumSteps: 12, invocationNum: 4, lastUserInput: 'In progress' }),
+      false
+    );
+  });
+
+  test('PluginStateStore reloads external writes and ActivityBus hydrates + watches external appends', async () => {
+    const statePath = path.join(tmpDir, 'plugin_data', 'cross-state.json');
+    const otherRoot = path.join(tmpDir, 'other-ws');
+    fs.mkdirSync(otherRoot, { recursive: true });
+
+    const serverStore = new PluginStateStore(statePath);
+    serverStore.recordWorkspaceRoot(tmpDir);
+    assert.strictEqual(serverStore.getActiveWorkspaceRoot(), path.resolve(tmpDir));
+
+    // Simulate external hook process writing a new activeWorkspaceRoot
+    await new Promise(r => setTimeout(r, 25));
+    const hookStore = new PluginStateStore(statePath);
+    hookStore.recordWorkspaceRoot(otherRoot);
+
+    assert.strictEqual(serverStore.getActiveWorkspaceRoot(), path.resolve(otherRoot));
+
+    // ActivityBus writer hydrates historical events and detects external appends
+    const actPath = path.join(tmpDir, 'plugin_data', 'cross-activity.jsonl');
+    const writerA = new ActivityBus();
+    writerA.attachWriter(actPath);
+    writerA.emitActivity({
+      phase: 'done',
+      domain: 'validation',
+      tool: 'validate_backlog',
+      summary: 'Historical validation ok',
+      workspaceRoot: tmpDir,
+    });
+
+    const writerB = new ActivityBus();
+    const dispose = writerB.attachWriter(actPath, { watchExternal: true });
+    try {
+      const recent = writerB.getRecentEvents(10);
+      assert.strictEqual(recent.length, 1);
+      assert.strictEqual(recent[0].summary, 'Historical validation ok');
+
+      const waitPromise = writerB.waitForChange({ sinceSeq: writerB.latestSeq, timeoutMs: 2000 });
+      const hookWriter = new ActivityBus();
+      hookWriter.attachWriter(actPath);
+      hookWriter.emitActivity({
+        phase: 'done',
+        domain: 'panel',
+        tool: 'workspace_synced',
+        summary: 'Active workspace: other-ws',
+        workspaceRoot: otherRoot,
+      });
+
+      const res = await waitPromise;
+      assert.strictEqual(res.timedOut, false);
+      assert.ok(res.events.some(e => e.tool === 'workspace_synced' && e.workspaceRoot === otherRoot));
+    } finally {
+      dispose();
+    }
   });
 });

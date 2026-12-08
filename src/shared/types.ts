@@ -201,6 +201,10 @@ export interface ViewExtras {
   focus?: UiFocus;
   /** Host surface rendering the webview (`vscode` by default, `antigravity` in MCP App). */
   hostKind?: 'vscode' | 'antigravity';
+  /** Antigravity surface (`aux` = side pane with chat context, `global` = full-page dashboard). */
+  surfaceKind?: 'aux' | 'global';
+  /** Whether chat @ context attachment is available on this surface. */
+  chatContextEnabled?: boolean;
   backlogCandidates?: BacklogCandidate[];
   activeBacklogPath?: string;
   workspaces?: WorkspaceChoice[];

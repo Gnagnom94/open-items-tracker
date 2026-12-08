@@ -1,6 +1,7 @@
-// Shared Implementation-Plan-style @ Context & Comment Tray controller.
-// Used by both sidecar-client.ts (+ -> Extensions -> Open Items) and mcp-app-client.ts.
-// Never dispatches an autonomous agent turn: stages pieces + comments passively for the user's next chat message.
+// Linear 1-click @ Context & Optional Note Tray controller for Open Items MCP App.
+// Clicking @ on any item, module, sub-section, decision, ADR section, or inbox entry
+// immediately updates the active native Antigravity chat pill via updateModelContext().
+// Clicking a chip lets the user attach or edit an optional review note.
 
 import type { StagedBundle, StagedContextKind, StagedPieceInput } from '../src/antigravity/stagedContextStore';
 
@@ -11,7 +12,6 @@ export interface ContextTrayCallbacks {
     entries: StagedPieceInput[];
     draftEntries: StagedPieceInput[];
   }): void;
-  onPromotedToContext?(promoted: StagedPieceInput[], allQueued: StagedPieceInput[], isEdit: boolean): void;
   onSelectionKeysChanged(allKeys: string[]): void;
   showToast(message: string, isError?: boolean): void;
 }
@@ -24,6 +24,35 @@ function escHtml(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function truncateText(value: string, maxLen: number): string {
+  const clean = value.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) {
+    return clean;
+  }
+  return clean.slice(0, Math.max(1, maxLen - 1)).trimEnd() + '…';
+}
+
+export function kindBadgeLabel(kind: StagedContextKind): string {
+  switch (kind) {
+    case 'item':
+      return 'Open Item';
+    case 'module':
+      return 'Modulo';
+    case 'subsection':
+      return 'Sezione';
+    case 'decision':
+      return 'Decisione';
+    case 'decision-section':
+      return 'Sezione ADR';
+    case 'inbox':
+      return 'Inbox';
+    case 'summary':
+      return 'Summary';
+    case 'validation':
+      return 'Validation';
+  }
+}
+
 export function buildStagedPieceFromUiMessage(msg: Record<string, unknown>): StagedPieceInput | null {
   const kind = String(msg.kind || '') as StagedContextKind;
   const key = String(msg.key || '');
@@ -34,20 +63,36 @@ export function buildStagedPieceFromUiMessage(msg: Record<string, unknown>): Sta
   if (kind === 'item') {
     const itemId = msg.itemId ? String(msg.itemId) : undefined;
     const rawLine = msg.rawLine ? String(msg.rawLine) : undefined;
-    const text = msg.text ? String(msg.text) : (rawLine || key);
-    const shortLabel = itemId || (text.length > 26 ? text.slice(0, 24) + '..' : text);
-    return { key, kind: 'item', shortLabel, itemId, rawLine };
+    const rawText = msg.text ? String(msg.text) : (rawLine || key);
+    const title = truncateText(rawText, 72);
+    const shortLabel = itemId || truncateText(rawText, 28);
+    const detailParts: string[] = [];
+    if (msg.status) { detailParts.push(String(msg.status)); }
+    if (msg.evidence) { detailParts.push(String(msg.evidence)); }
+    if (Array.isArray(msg.adrRefs) && msg.adrRefs.length > 0) {
+      detailParts.push(msg.adrRefs.map(String).join(', '));
+    }
+    return {
+      key,
+      kind: 'item',
+      shortLabel,
+      title,
+      detail: detailParts.length > 0 ? detailParts.join(' · ') : undefined,
+      itemId,
+      rawLine,
+    };
   }
 
   if (kind === 'module') {
-    const title = msg.title ? String(msg.title) : 'Module';
+    const modTitle = msg.title ? String(msg.title) : 'Module';
     const rawLine = msg.rawLine ? String(msg.rawLine) : undefined;
-    const shortTitle = title.length > 26 ? title.slice(0, 24) + '..' : title;
     return {
       key,
       kind: 'module',
-      shortLabel: `Mod: ${shortTitle}`,
-      moduleTitle: title,
+      shortLabel: truncateText(modTitle, 28),
+      title: truncateText(modTitle, 72),
+      detail: 'Backlog module',
+      moduleTitle: modTitle,
       rawLine,
     };
   }
@@ -56,11 +101,12 @@ export function buildStagedPieceFromUiMessage(msg: Record<string, unknown>): Sta
     const moduleTitle = msg.moduleTitle ? String(msg.moduleTitle) : undefined;
     const subSectionTitle = msg.subSectionTitle ? String(msg.subSectionTitle) : 'Sub-section';
     const rawLine = msg.rawLine ? String(msg.rawLine) : undefined;
-    const shortSub = subSectionTitle.length > 26 ? subSectionTitle.slice(0, 24) + '..' : subSectionTitle;
     return {
       key,
       kind: 'subsection',
-      shortLabel: `Sub: ${shortSub}`,
+      shortLabel: truncateText(subSectionTitle, 28),
+      title: moduleTitle ? `${moduleTitle} > ${subSectionTitle}` : subSectionTitle,
+      detail: moduleTitle ? `Modulo: ${moduleTitle}` : 'Backlog sub-section',
       moduleTitle,
       subSectionTitle,
       rawLine,
@@ -69,10 +115,14 @@ export function buildStagedPieceFromUiMessage(msg: Record<string, unknown>): Sta
 
   if (kind === 'decision') {
     const decisionId = String(msg.id || '');
+    const decTitle = msg.title ? String(msg.title) : undefined;
+    const decStatus = msg.status ? String(msg.status) : undefined;
     return {
       key,
       kind: 'decision',
       shortLabel: decisionId,
+      title: decTitle ? `${decisionId}: ${truncateText(decTitle, 64)}` : decisionId,
+      detail: decStatus ? `ADR ${decStatus}` : 'Architecture Decision Record',
       decisionId,
     };
   }
@@ -81,10 +131,13 @@ export function buildStagedPieceFromUiMessage(msg: Record<string, unknown>): Sta
     const decisionId = String(msg.id || '');
     const sectionKey = msg.sectionKey ? String(msg.sectionKey) : undefined;
     const sectionHeading = msg.sectionHeading ? String(msg.sectionHeading) : (sectionKey || 'Section');
+    const decTitle = msg.title ? String(msg.title) : undefined;
     return {
       key,
       kind: 'decision-section',
-      shortLabel: `${decisionId} > ${sectionHeading}`,
+      shortLabel: `${decisionId} §${sectionHeading}`,
+      title: decTitle ? `${decisionId} (${truncateText(decTitle, 44)}) §${sectionHeading}` : `${decisionId} §${sectionHeading}`,
+      detail: msg.status ? `ADR ${String(msg.status)}` : 'Sezione ADR',
       decisionId,
       sectionKey,
       sectionHeading,
@@ -94,20 +147,28 @@ export function buildStagedPieceFromUiMessage(msg: Record<string, unknown>): Sta
   if (kind === 'inbox') {
     const entryKey = String(msg.entryKey || '');
     const text = msg.text ? String(msg.text) : '';
-    const shortText = text.length > 22 ? text.slice(0, 20) + '..' : text;
+    const sourceLabel = msg.sourceLabel ? String(msg.sourceLabel) : undefined;
+    const inboxKind = msg.inboxKind ? String(msg.inboxKind) : undefined;
+    const detailParts: string[] = [];
+    if (inboxKind) { detailParts.push(inboxKind); }
+    if (sourceLabel) { detailParts.push(sourceLabel); }
     return {
       key,
       kind: 'inbox',
-      shortLabel: `Inbox: ${shortText}`,
+      shortLabel: truncateText(text || entryKey, 26),
+      title: truncateText(text || entryKey, 72),
+      detail: detailParts.length > 0 ? detailParts.join(' · ') : 'Inbox action item',
       entryKey,
     };
   }
 
   if (kind === 'summary' || kind === 'validation') {
+    const shortLabel = String(msg.shortLabel || kind);
     return {
       key,
       kind,
-      shortLabel: String(msg.shortLabel || kind),
+      shortLabel,
+      title: shortLabel,
       customMarkdown: msg.customMarkdown ? String(msg.customMarkdown) : undefined,
     };
   }
@@ -117,12 +178,24 @@ export function buildStagedPieceFromUiMessage(msg: Record<string, unknown>): Sta
 
 export class ContextTrayController {
   private readonly queuedEntries = new Map<string, StagedPieceInput>();
-  private readonly draftEntries = new Map<string, StagedPieceInput>();
-  private editingQueuedKey: string | null = null;
+  private editingKey: string | null = null;
   private pinned = false;
   private trayEl: HTMLElement | null = null;
+  private enabled = true;
 
   constructor(private readonly callbacks: ContextTrayCallbacks) {}
+
+  public setEnabled(next: boolean): void {
+    this.enabled = next;
+    if (!next) {
+      this.clearAll(false);
+    }
+    this.render();
+  }
+
+  public isPinned(): boolean {
+    return this.pinned;
+  }
 
   public ensureMounted(): HTMLElement {
     if (this.trayEl) {
@@ -136,22 +209,19 @@ export class ContextTrayController {
       tray.innerHTML =
         '<div class="oit-tray-queued" id="oitTrayQueuedSection" hidden>' +
         '<div class="oit-tray-top">' +
+        '<span class="oit-tray-live-dot" title="Pill di contesto sincronizzata con la chat"></span>' +
         '<span class="oit-tray-status" id="oitTrayQueuedStatus"></span>' +
         '<div class="oit-tray-chips" id="oitTrayQueuedChips"></div>' +
-        '<button class="oit-pill-btn" data-tray-act="pin" id="oitTrayPinBtn" title="Keep context attached across multiple chat messages">Pin</button>' +
-        '<button class="oit-pill-btn" data-tray-act="copy" title="Copy context &amp; comments as Markdown">Copy</button>' +
-        '<button class="oit-pill-btn" data-tray-act="clear-all" title="Clear all staged context">Clear</button>' +
+        '<button class="oit-pill-btn" data-tray-act="pin" id="oitTrayPinBtn" title="Mantieni il contesto allegato per piu messaggi">Pin</button>' +
+        '<button class="oit-pill-btn" data-tray-act="copy" title="Copia contesto e note come Markdown">Copy</button>' +
+        '<button class="oit-pill-btn" data-tray-act="clear-all" title="Rimuovi tutto dal contesto chat">Clear</button>' +
         '</div>' +
         '</div>' +
-        '<div class="oit-tray-draft" id="oitTrayDraftSection" hidden>' +
-        '<div class="oit-tray-top">' +
-        '<span class="oit-tray-status" id="oitTrayDraftLabel">Selezione @:</span>' +
-        '<div class="oit-tray-chips" id="oitTrayDraftChips"></div>' +
-        '<button class="oit-pill-btn" data-tray-act="cancel-draft" id="oitTrayCancelDraftBtn" title="Cancel current draft selection">Annulla</button>' +
-        '</div>' +
+        '<div class="oit-tray-draft" id="oitTrayNoteEditor" hidden>' +
         '<div class="oit-tray-bottom">' +
-        '<input type="text" class="oit-tray-input" id="oitTrayCommentInput" placeholder="Aggiungi un commento opzionale (stile Implementation Plan)..." autocomplete="off">' +
-        '<button class="oit-btn-add-context" data-tray-act="commit-context" id="oitTrayCommitBtn">+ Aggiungi al contesto</button>' +
+        '<input type="text" class="oit-tray-input" id="oitTrayCommentInput" placeholder="Nota opzionale per questo elemento (Invio per salvare)..." autocomplete="off">' +
+        '<button class="oit-btn-add-context" data-tray-act="save-note" id="oitTraySaveNoteBtn">Salva nota</button>' +
+        '<button class="oit-pill-btn" data-tray-act="close-note" title="Chiudi editor nota">Chiudi</button>' +
         '</div>' +
         '</div>';
       document.body.appendChild(tray);
@@ -162,83 +232,65 @@ export class ContextTrayController {
   }
 
   public getAllSelectedKeys(): string[] {
-    const keys = new Set<string>();
-    for (const k of this.queuedEntries.keys()) {
-      keys.add(k);
-    }
-    for (const k of this.draftEntries.keys()) {
-      keys.add(k);
-    }
-    return Array.from(keys);
+    return Array.from(this.queuedEntries.keys());
   }
 
   public getAllEffectivePieces(): StagedPieceInput[] {
-    const combined = new Map<string, StagedPieceInput>();
-    for (const [k, v] of this.queuedEntries.entries()) {
-      combined.set(k, v);
-    }
-    for (const [k, v] of this.draftEntries.entries()) {
-      if (!combined.has(k)) {
-        combined.set(k, v);
-      }
-    }
-    return Array.from(combined.values());
+    return Array.from(this.queuedEntries.values());
   }
 
   public togglePieceFromUi(msg: Record<string, unknown>, options?: { immediateQueue?: boolean; focusComment?: boolean }): void {
+    if (!this.enabled) {
+      return;
+    }
     const piece = buildStagedPieceFromUiMessage(msg);
     if (!piece) {
       return;
     }
 
+    if (options?.focusComment) {
+      if (!this.queuedEntries.has(piece.key)) {
+        this.queuedEntries.set(piece.key, piece);
+        this.syncDomAndPersist();
+      }
+      this.startEditingNote(piece.key);
+      return;
+    }
+
     if (options?.immediateQueue) {
-      this.draftEntries.delete(piece.key);
+      const existing = this.queuedEntries.get(piece.key);
+      this.queuedEntries.set(piece.key, existing ? { ...piece, comment: existing.comment } : piece);
+      this.syncDomAndPersist();
+      this.callbacks.showToast(`Allegato in chat: [${kindBadgeLabel(piece.kind)}] ${piece.shortLabel}`);
+      return;
+    }
+
+    // Linear 1-click toggle: immediately attaches or detaches from native chat pill
+    if (this.queuedEntries.has(piece.key)) {
+      this.queuedEntries.delete(piece.key);
+      if (this.editingKey === piece.key) {
+        this.editingKey = null;
+      }
+      this.syncDomAndPersist();
+    } else {
       this.queuedEntries.set(piece.key, piece);
       this.syncDomAndPersist();
-      this.callbacks.onPromotedToContext?.([piece], Array.from(this.queuedEntries.values()), false);
-      this.callbacks.showToast(`Aggiunto al contesto: ${piece.shortLabel}`);
-      return;
+      this.callbacks.showToast(`In chat: [${kindBadgeLabel(piece.kind)}] ${piece.shortLabel}`);
     }
-
-    if (options?.focusComment) {
-      if (this.queuedEntries.has(piece.key)) {
-        this.startEditingQueued(piece.key);
-      } else {
-        this.draftEntries.set(piece.key, piece);
-        this.editingQueuedKey = null;
-        this.syncDomAndPersist();
-        this.focusCommentInput();
-      }
-      return;
-    }
-
-    if (this.draftEntries.has(piece.key)) {
-      this.draftEntries.delete(piece.key);
-    } else if (this.queuedEntries.has(piece.key)) {
-      this.queuedEntries.delete(piece.key);
-      if (this.editingQueuedKey === piece.key) {
-        this.editingQueuedKey = null;
-      }
-    } else {
-      this.draftEntries.set(piece.key, piece);
-      this.editingQueuedKey = null;
-    }
-
-    this.syncDomAndPersist();
   }
 
   public queueDirectPiece(piece: StagedPieceInput): void {
-    this.draftEntries.delete(piece.key);
+    if (!this.enabled) {
+      return;
+    }
     this.queuedEntries.set(piece.key, piece);
     this.syncDomAndPersist();
-    this.callbacks.onPromotedToContext?.([piece], Array.from(this.queuedEntries.values()), false);
-    this.callbacks.showToast(`Aggiunto al contesto: ${piece.shortLabel}`);
+    this.callbacks.showToast(`Allegato in chat: ${piece.shortLabel}`);
   }
 
   public clearAll(notifyPersist = true): void {
     this.queuedEntries.clear();
-    this.draftEntries.clear();
-    this.editingQueuedKey = null;
+    this.editingKey = null;
     const inputEl = document.getElementById('oitTrayCommentInput') as HTMLInputElement | null;
     if (inputEl) {
       inputEl.value = '';
@@ -250,19 +302,25 @@ export class ContextTrayController {
     }
   }
 
-  public syncFromServerBundle(bundle: StagedBundle | undefined, contextAttachedEventSeen: boolean): void {
-    if (contextAttachedEventSeen && (!bundle || (bundle.entries.length === 0 && bundle.draftEntries.length === 0))) {
-      this.clearAll(false);
+  public syncFromServerBundle(bundle: StagedBundle | undefined, clearRequested: boolean): void {
+    if (!this.enabled) {
       return;
     }
-    // Initial hydration when opening the panel if staged context already exists on disk
-    if (this.queuedEntries.size === 0 && this.draftEntries.size === 0 && bundle && (bundle.entries.length > 0 || bundle.draftEntries.length > 0)) {
+    if (clearRequested) {
+      if (!this.pinned && this.queuedEntries.size > 0) {
+        this.clearAll(false);
+      }
+      return;
+    }
+    if (this.queuedEntries.size === 0 && bundle && (bundle.entries.length > 0 || bundle.draftEntries.length > 0)) {
       this.pinned = Boolean(bundle.pinned);
       for (const e of bundle.entries) {
         this.queuedEntries.set(e.key, e);
       }
       for (const d of bundle.draftEntries) {
-        this.draftEntries.set(d.key, d);
+        if (!this.queuedEntries.has(d.key)) {
+          this.queuedEntries.set(d.key, d);
+        }
       }
       this.updateDomSelectionClasses();
       this.render();
@@ -271,65 +329,49 @@ export class ContextTrayController {
 
   public render(): void {
     const tray = this.ensureMounted();
-    const hasQueued = this.queuedEntries.size > 0;
-    const hasDraft = this.draftEntries.size > 0 || this.editingQueuedKey !== null;
-    const visible = hasQueued || hasDraft;
-
-    tray.hidden = !visible;
-    document.body.classList.toggle('has-selection-tray', visible);
-    if (!visible) {
+    const hasQueued = this.enabled && this.queuedEntries.size > 0;
+    tray.hidden = !hasQueued;
+    document.body.classList.toggle('has-selection-tray', hasQueued);
+    if (!hasQueued) {
       return;
     }
 
     const queuedSec = document.getElementById('oitTrayQueuedSection')!;
-    const draftSec = document.getElementById('oitTrayDraftSection')!;
-    queuedSec.hidden = !hasQueued;
-    draftSec.hidden = !hasDraft;
+    const noteEditor = document.getElementById('oitTrayNoteEditor')!;
+    queuedSec.hidden = false;
 
-    if (hasQueued) {
-      const qStatus = document.getElementById('oitTrayQueuedStatus')!;
-      qStatus.textContent = this.pinned
-        ? `Contesto fissato (${this.queuedEntries.size}):`
-        : `Pronti per la chat (${this.queuedEntries.size}):`;
+    const qStatus = document.getElementById('oitTrayQueuedStatus')!;
+    qStatus.textContent = this.pinned
+      ? `Fissato (${this.queuedEntries.size}):`
+      : `In chat (${this.queuedEntries.size}):`;
 
-      const pinBtn = document.getElementById('oitTrayPinBtn')!;
-      pinBtn.classList.toggle('is-active', this.pinned);
+    const pinBtn = document.getElementById('oitTrayPinBtn')!;
+    pinBtn.classList.toggle('is-active', this.pinned);
 
-      const qChips = document.getElementById('oitTrayQueuedChips')!;
-      qChips.innerHTML = Array.from(this.queuedEntries.values()).map((entry) => {
-        const cmt = entry.comment
-          ? `<span class="oit-tray-chip-comment" title="${escHtml(entry.comment)}">"${escHtml(entry.comment)}"</span>`
-          : '';
-        return (
-          `<span class="oit-tray-chip is-editable" data-edit-queued="${escHtml(entry.key)}" title="Click to add or edit comment">` +
-          `<span>${escHtml(entry.shortLabel)}</span>` +
-          cmt +
-          `<button class="oit-tray-chip-rm" data-rm-queued="${escHtml(entry.key)}" title="Remove">×</button>` +
-          `</span>`
-        );
-      }).join('');
-    }
+    const qChips = document.getElementById('oitTrayQueuedChips')!;
+    qChips.innerHTML = Array.from(this.queuedEntries.values()).map((entry) => {
+      const badge = kindBadgeLabel(entry.kind);
+      const isEditing = this.editingKey === entry.key;
+      const cmt = entry.comment
+        ? `<span class="oit-tray-chip-comment" title="${escHtml(entry.comment)}">"${escHtml(entry.comment)}"</span>`
+        : '';
+      const tip = `${badge}: ${entry.title || entry.shortLabel} (clicca per aggiungere/modificare una nota)`;
+      return (
+        `<span class="oit-tray-chip is-editable${isEditing ? ' is-editing' : ''}" data-edit-queued="${escHtml(entry.key)}" title="${escHtml(tip)}">` +
+        `<span class="oit-tray-chip-kind">${escHtml(badge)}</span>` +
+        `<span>${escHtml(entry.shortLabel)}</span>` +
+        cmt +
+        `<button class="oit-tray-chip-rm" data-rm-queued="${escHtml(entry.key)}" title="Rimuovi dal contesto">×</button>` +
+        `</span>`
+      );
+    }).join('');
 
-    if (hasDraft) {
-      const draftLabel = document.getElementById('oitTrayDraftLabel')!;
-      const draftChips = document.getElementById('oitTrayDraftChips')!;
-      const commitBtn = document.getElementById('oitTrayCommitBtn')!;
-
-      if (this.editingQueuedKey && this.queuedEntries.has(this.editingQueuedKey)) {
-        const target = this.queuedEntries.get(this.editingQueuedKey)!;
-        draftLabel.textContent = 'Modifica commento:';
-        draftChips.innerHTML =
-          `<span class="oit-tray-chip"><span>${escHtml(target.shortLabel)}</span></span>`;
-        commitBtn.textContent = 'Salva commento';
-      } else {
-        draftLabel.textContent = `Selezione (${this.draftEntries.size}):`;
-        draftChips.innerHTML = Array.from(this.draftEntries.values()).map((d) =>
-          `<span class="oit-tray-chip">` +
-          `<span>${escHtml(d.shortLabel)}</span>` +
-          `<button class="oit-tray-chip-rm" data-rm-draft="${escHtml(d.key)}" title="Remove">×</button>` +
-          `</span>`
-        ).join('');
-        commitBtn.textContent = '+ Aggiungi al contesto';
+    const editingEntry = this.editingKey ? this.queuedEntries.get(this.editingKey) : undefined;
+    noteEditor.hidden = !editingEntry;
+    if (editingEntry) {
+      const inputEl = document.getElementById('oitTrayCommentInput') as HTMLInputElement | null;
+      if (inputEl) {
+        inputEl.placeholder = `Nota opzionale per ${kindBadgeLabel(editingEntry.kind)} ${editingEntry.shortLabel} (Invio per salvare)...`;
       }
     }
   }
@@ -340,73 +382,44 @@ export class ContextTrayController {
       `Open Items context (workspace: \`${info.workspaceRoot || ''}\`, backlog: \`${info.backlogPath || ''}\`):`,
     ];
     for (const p of this.getAllEffectivePieces()) {
-      lines.push(`- **${p.shortLabel}** (${p.kind})${p.comment ? `: "${p.comment}"` : ''}`);
+      lines.push(`- **[${kindBadgeLabel(p.kind)}] ${p.title || p.shortLabel}**${p.comment ? `: "${p.comment}"` : ''}`);
     }
     return lines.join('\n');
   }
 
-  private startEditingQueued(key: string): void {
+  private startEditingNote(key: string): void {
     const entry = this.queuedEntries.get(key);
     if (!entry) {
       return;
     }
-    this.editingQueuedKey = key;
+    this.editingKey = key;
     this.render();
-    const inputEl = document.getElementById('oitTrayCommentInput') as HTMLInputElement | null;
-    if (inputEl) {
-      inputEl.value = entry.comment || '';
-      inputEl.focus();
-      inputEl.select();
-    }
-  }
-
-  private focusCommentInput(): void {
     requestAnimationFrame(() => {
       const inputEl = document.getElementById('oitTrayCommentInput') as HTMLInputElement | null;
-      inputEl?.focus();
+      if (inputEl) {
+        inputEl.value = entry.comment || '';
+        inputEl.focus();
+        inputEl.select();
+      }
     });
   }
 
-  private commitDraftToQueued(): void {
+  private saveActiveNote(): void {
+    if (!this.editingKey || !this.queuedEntries.has(this.editingKey)) {
+      return;
+    }
     const inputEl = document.getElementById('oitTrayCommentInput') as HTMLInputElement | null;
     const comment = inputEl ? inputEl.value.trim() : '';
-
-    if (this.editingQueuedKey && this.queuedEntries.has(this.editingQueuedKey)) {
-      const existing = this.queuedEntries.get(this.editingQueuedKey)!;
-      const updated: StagedPieceInput = { ...existing, comment: comment || undefined };
-      this.queuedEntries.set(existing.key, updated);
-      this.editingQueuedKey = null;
-      if (inputEl) {
-        inputEl.value = '';
-      }
-      this.syncDomAndPersist();
-      this.callbacks.onPromotedToContext?.([updated], Array.from(this.queuedEntries.values()), true);
-      this.callbacks.showToast(`Commento aggiornato su ${updated.shortLabel}`);
-      return;
-    }
-
-    if (this.draftEntries.size === 0) {
-      return;
-    }
-
-    const promoted: StagedPieceInput[] = [];
-    for (const [k, d] of this.draftEntries.entries()) {
-      const entry: StagedPieceInput = {
-        ...d,
-        comment: comment || d.comment || undefined,
-      };
-      this.queuedEntries.set(k, entry);
-      promoted.push(entry);
-    }
-    this.draftEntries.clear();
+    const existing = this.queuedEntries.get(this.editingKey)!;
+    const updated: StagedPieceInput = { ...existing, comment: comment || undefined };
+    this.queuedEntries.set(existing.key, updated);
+    this.editingKey = null;
     if (inputEl) {
       inputEl.value = '';
     }
-
     this.syncDomAndPersist();
-    this.callbacks.onPromotedToContext?.(promoted, Array.from(this.queuedEntries.values()), false);
     this.callbacks.showToast(
-      `Aggiunto al contesto (${this.queuedEntries.size} pronti per il prossimo messaggio)`
+      comment ? `Nota salvata su ${updated.shortLabel}` : `Nota rimossa da ${updated.shortLabel}`
     );
   }
 
@@ -430,7 +443,7 @@ export class ContextTrayController {
     this.callbacks.onPersist({
       pinned: this.pinned,
       entries: Array.from(this.queuedEntries.values()),
-      draftEntries: Array.from(this.draftEntries.values()),
+      draftEntries: [],
     });
   }
 
@@ -443,18 +456,9 @@ export class ContextTrayController {
         e.stopPropagation();
         const k = rmQueued.getAttribute('data-rm-queued') || '';
         this.queuedEntries.delete(k);
-        if (this.editingQueuedKey === k) {
-          this.editingQueuedKey = null;
+        if (this.editingKey === k) {
+          this.editingKey = null;
         }
-        this.syncDomAndPersist();
-        return;
-      }
-
-      const rmDraft = target.closest('[data-rm-draft]') as HTMLElement | null;
-      if (rmDraft) {
-        e.stopPropagation();
-        const k = rmDraft.getAttribute('data-rm-draft') || '';
-        this.draftEntries.delete(k);
         this.syncDomAndPersist();
         return;
       }
@@ -462,7 +466,12 @@ export class ContextTrayController {
       const editQueued = target.closest('[data-edit-queued]') as HTMLElement | null;
       if (editQueued) {
         const k = editQueued.getAttribute('data-edit-queued') || '';
-        this.startEditingQueued(k);
+        if (this.editingKey === k) {
+          this.editingKey = null;
+          this.render();
+        } else {
+          this.startEditingNote(k);
+        }
         return;
       }
 
@@ -471,16 +480,11 @@ export class ContextTrayController {
         return;
       }
       const act = actBtn.getAttribute('data-tray-act');
-      if (act === 'commit-context') {
-        this.commitDraftToQueued();
-      } else if (act === 'cancel-draft') {
-        this.draftEntries.clear();
-        this.editingQueuedKey = null;
-        const inputEl = document.getElementById('oitTrayCommentInput') as HTMLInputElement | null;
-        if (inputEl) {
-          inputEl.value = '';
-        }
-        this.syncDomAndPersist();
+      if (act === 'save-note') {
+        this.saveActiveNote();
+      } else if (act === 'close-note') {
+        this.editingKey = null;
+        this.render();
       } else if (act === 'pin') {
         this.pinned = !this.pinned;
         this.syncDomAndPersist();
@@ -489,7 +493,7 @@ export class ContextTrayController {
         );
       } else if (act === 'copy') {
         void navigator.clipboard.writeText(this.buildMarkdownForCopy()).then(
-          () => this.callbacks.showToast('Contesto e commenti copiati negli appunti'),
+          () => this.callbacks.showToast('Contesto copiato negli appunti'),
           () => this.callbacks.showToast('Appunti non disponibili', true)
         );
       } else if (act === 'clear-all') {
@@ -502,13 +506,12 @@ export class ContextTrayController {
       if (target.id === 'oitTrayCommentInput') {
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
-          this.commitDraftToQueued();
+          this.saveActiveNote();
         } else if (e.key === 'Escape') {
           e.preventDefault();
-          this.draftEntries.clear();
-          this.editingQueuedKey = null;
+          this.editingKey = null;
           (target as HTMLInputElement).value = '';
-          this.syncDomAndPersist();
+          this.render();
         }
       }
     });

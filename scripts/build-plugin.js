@@ -1,8 +1,8 @@
 // Build script for the isolated Antigravity App plugin target.
 // Produces a self-contained bundle in dist/plugin/open-items-tracker/ containing:
-// 1. sidecars/panel/ -> appears under "+ -> Extensions -> Open Items" & sidecar:// links
-// 2. mcp/server.mjs + mcp/app.html -> 18 granular Fail-Fast MCP tools + SEP-1865 MCP App UI
-// Both share state.json and <5ms real-time activity.jsonl events.
+// 1. mcp/server.mjs + mcp/app.html -> 18 granular Fail-Fast MCP tools + SEP-1865 MCP App UI
+//    (single unified UI for both the right Side Pane aux_pane and the left Sidebar global dashboard)
+// 2. hooks/workspace-hook.mjs -> SessionStart & PreInvocation workspace sync + post-turn @ reset
 
 const esbuild = require('esbuild');
 const fs = require('fs');
@@ -11,7 +11,6 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const OUT_ROOT = path.join(ROOT, 'dist', 'plugin', 'open-items-tracker');
-const SIDECAR_DIR = path.join(OUT_ROOT, 'sidecars', 'panel');
 const MCP_DIR = path.join(OUT_ROOT, 'mcp');
 const HOOKS_DIR = path.join(OUT_ROOT, 'hooks');
 const ASSETS_DIR = path.join(OUT_ROOT, 'assets');
@@ -40,38 +39,17 @@ function escapeInlineScript(js) {
   return js.replace(/<\/script/gi, '<\\/script');
 }
 
-const SIDECAR_INDEX_HTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Open Items</title>
-  <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/antigravity-theme.css">
-  <link rel="stylesheet" href="/webview.css">
-</head>
-<body>
-  <div id="dropOverlay" class="drop-overlay hidden">
-    <div class="drop-message">&#128194; Drop open-items.md here</div>
-  </div>
-  <div id="app"></div>
-  <script src="/sidecar-client.js"></script>
-  <script src="/webview.js"></script>
-</body>
-</html>
-`;
-
 const PLUGIN_MCP_GUIDANCE = `
 
 ---
 
-## Antigravity Plugin Integration (Granular MCP Tools, Fail-Fast Guardrails & Live Side Pane)
+## Antigravity Plugin Integration (Granular MCP Tools, Fail-Fast Guardrails & Live MCP App)
 
 When running inside Google Antigravity with the **Open Items Tracker** plugin enabled:
 
-1. **Always use the granular MCP tools** (server \`open-items-tracker_open-items-tracker\`) rather than raw text edits whenever inspecting or mutating \`open-items.md\`, \`docs/decisions/ADR-*.md\`, or \`docs/calls/\` / \`docs/diary/\` Inbox entries. Every tool enforces Schema v2 and Decision Register invariants (Fail-Fast) and streams real-time visual feedback (\`<10ms\`) to the user's open **Open Items** Side Pane:
+1. **Always use the granular MCP tools** (server \`open-items-tracker_open-items-tracker\`) rather than raw text edits whenever inspecting or mutating \`open-items.md\`, \`docs/decisions/ADR-*.md\`, or \`docs/calls/\` / \`docs/diary/\` Inbox entries. Every tool enforces Schema v2 and Decision Register invariants (Fail-Fast) and streams real-time visual feedback (\`<10ms\`) to the user's open **Open Items** panel:
    - **Panel & Diagnostics**:
-     - \`open_tracker_panel\`: open or focus the interactive Open Items panel on a specific \`tab\` (\`items\`, \`decisions\`, \`inbox\`), \`itemId\`, or \`decisionId\`. You can also surface a one-click Side Pane pill in chat with \`[Open Items](sidecar://open-items-tracker/panel/)\`.
+     - \`open_tracker_panel\`: open or focus the interactive Open Items panel in the Side Pane on a specific \`tab\` (\`items\`, \`decisions\`, \`inbox\`), \`itemId\`, or \`decisionId\`.
      - \`get_backlog_status\`: inspect coverage, evidence breakdown, validation counts, unknown ADR refs, pending Inbox count, and Git diff status.
      - \`validate_backlog\`: run full Schema v2 + Decision Register validation (broken links with relocation hints, \`CHECKED_NOT_IMPL\`, \`SUPERSEDED_GOVERNANCE\`, \`REWORK_NO_ARROW\`, \`REWORK_NO_DELTA\`, \`DUP_ID\`, \`ADR_SUPERSEDED_ORPHAN\`).
    - **Items Domain**:
@@ -89,12 +67,11 @@ When running inside Google Antigravity with the **Open Items Tracker** plugin en
      - \`list_inbox\`: list action items from \`docs/calls/\` and \`docs/diary/\` with similarity warnings against existing backlog items.
      - \`import_inbox_item\`: import an unhandled action item into \`open-items.md\` and write \`-> <ID>\` into the call/diary source (blocks likely duplicates unless \`allowSimilar: true\`).
      - \`link_inbox_item\` / \`discard_inbox_item\`: link an Inbox entry to an existing item ID or discard non-backlog tasks with source back-reference.
-2. **User \`@\` Selections & Comments**: When the user stages items, modules, sub-sections (\`###\`), ADRs, ADR sections, or Inbox rows with \`@\` and \`+ Aggiungi al contesto\` in the Open Items Side Pane, the \`PreInvocation\` hook automatically injects \`<open_items_selected_context>\` into the turn (and you can also inspect live staged selections on demand via \`get_selected_context\`).
+2. **User \`@\` Selections & Native Chat Context Pills**: When the user clicks \`@\` on items, modules, sub-sections (\`###\`), ADRs, ADR sections, or Inbox rows in the Open Items Side Pane, the MCP App attaches a native context pill with resolved Markdown and \`oit://\` resource links directly to the user's next message (and you can also inspect live staged selections on demand via \`get_selected_context\`).
 `;
 
 async function buildPlugin() {
   fs.rmSync(OUT_ROOT, { recursive: true, force: true });
-  fs.mkdirSync(SIDECAR_DIR, { recursive: true });
   fs.mkdirSync(MCP_DIR, { recursive: true });
   fs.mkdirSync(HOOKS_DIR, { recursive: true });
   fs.mkdirSync(ASSETS_DIR, { recursive: true });
@@ -116,7 +93,7 @@ async function buildPlugin() {
       logLevel: 'warning',
     }),
 
-    // 2. Shared Webview UI bundle (used by both Sidecar and MCP App)
+    // 2. Shared Webview UI bundle
     esbuild.build({
       entryPoints: [path.join(ROOT, 'src', 'webview', 'webviewMain.ts')],
       bundle: true,
@@ -129,34 +106,7 @@ async function buildPlugin() {
       logLevel: 'warning',
     }),
 
-    // 3. Sidecar backend (+ -> Extensions -> Open Items)
-    esbuild.build({
-      entryPoints: [path.join(ROOT, 'plugin-src', 'sidecar-main.ts')],
-      bundle: true,
-      format: 'esm',
-      platform: 'node',
-      target: 'node20',
-      minify: production,
-      sourcemap: false,
-      external: ['sidecar_sdk'],
-      outfile: path.join(SIDECAR_DIR, 'main.mjs'),
-      logLevel: 'warning',
-    }),
-
-    // 4. Sidecar browser bridge
-    esbuild.build({
-      entryPoints: [path.join(ROOT, 'plugin-src', 'sidecar-client.ts')],
-      bundle: true,
-      format: 'iife',
-      platform: 'browser',
-      target: 'es2022',
-      minify: production,
-      sourcemap: false,
-      outfile: path.join(SIDECAR_DIR, 'sidecar-client.js'),
-      logLevel: 'warning',
-    }),
-
-    // 5. MCP Stdio server + resource host (ESM Node)
+    // 3. MCP Stdio server + resource host (ESM Node)
     esbuild.build({
       entryPoints: [path.join(ROOT, 'plugin-src', 'mcp-main.ts')],
       bundle: true,
@@ -172,16 +122,16 @@ async function buildPlugin() {
       logLevel: 'warning',
     }),
 
-    // 6. PreInvocation lifecycle hook for passive @ context & comments injection
+    // 4. SessionStart & PreInvocation lifecycle hook (workspace sync + post-turn @ reset)
     esbuild.build({
-      entryPoints: [path.join(ROOT, 'plugin-src', 'inject-context.ts')],
+      entryPoints: [path.join(ROOT, 'plugin-src', 'workspace-hook.ts')],
       bundle: true,
       format: 'esm',
       platform: 'node',
       target: 'node20',
       minify: production,
       sourcemap: false,
-      outfile: path.join(HOOKS_DIR, 'inject-context.mjs'),
+      outfile: path.join(HOOKS_DIR, 'workspace-hook.mjs'),
       logLevel: 'warning',
     }),
   ]);
@@ -191,35 +141,6 @@ async function buildPlugin() {
   const clientJs = mcpClientBundle.outputFiles[0].text;
   const webviewJs = webviewBundle.outputFiles[0].text;
 
-  // Write Sidecar assets (+ -> Extensions -> Open Items)
-  fs.writeFileSync(path.join(SIDECAR_DIR, 'index.html'), SIDECAR_INDEX_HTML, 'utf8');
-  fs.writeFileSync(path.join(SIDECAR_DIR, 'antigravity-theme.css'), themeCss, 'utf8');
-  fs.writeFileSync(path.join(SIDECAR_DIR, 'webview.css'), webviewCss, 'utf8');
-  fs.writeFileSync(path.join(SIDECAR_DIR, 'webview.js'), webviewJs, 'utf8');
-
-  const sidecarManifest = {
-    command: 'node',
-    args: ['main.mjs'],
-    restart_policy: 'always',
-    display_name: 'Open Items',
-    description: 'Interactive backlog, ADR decision register, and call/diary inbox panel for open-items.md in the active workspace.',
-    has_web_ui: true,
-    agent_permissions: {
-      allows_user_interactions: false,
-    },
-    ui_config: {
-      display_name: 'Open Items',
-      views: [
-        {
-          path: '/',
-          entrypoint: 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
-          title: 'Open Items',
-        },
-      ],
-    },
-  };
-  fs.writeFileSync(path.join(SIDECAR_DIR, 'sidecar.json'), JSON.stringify(sidecarManifest, null, 2) + '\n', 'utf8');
-
   // Write single-file MCP App HTML (ui://open-items-tracker/app.html)
   const appHtml = `<!DOCTYPE html>
 <html lang="en">
@@ -227,7 +148,7 @@ async function buildPlugin() {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Open Items</title>
-  <style>${escapeInlineStyle(themeCss)}\n${escapeInlineStyle(webviewCss)}</style>
+  <style>${escapeInlineStyle(webviewCss)}\n${escapeInlineStyle(themeCss)}</style>
 </head>
 <body>
   <div id="dropOverlay" class="drop-overlay hidden">
@@ -271,11 +192,18 @@ async function buildPlugin() {
   };
 
   const hooksConfig = {
-    'open-items-context': {
+    'open-items-workspace-sync': {
+      SessionStart: [
+        {
+          type: 'command',
+          command: 'node hooks/workspace-hook.mjs',
+          timeout: 5,
+        },
+      ],
       PreInvocation: [
         {
           type: 'command',
-          command: 'node hooks/inject-context.mjs',
+          command: 'node hooks/workspace-hook.mjs',
           timeout: 5,
         },
       ],
@@ -295,7 +223,7 @@ async function buildPlugin() {
     fs.writeFileSync(trackerSkillMd, original.trimEnd() + PLUGIN_MCP_GUIDANCE, 'utf8');
   }
 
-  console.log(`Built Antigravity plugin (Sidecar + MCP App) v${PKG.version} -> ${path.relative(ROOT, OUT_ROOT)}`);
+  console.log(`Built Antigravity plugin (Unified MCP App) v${PKG.version} -> ${path.relative(ROOT, OUT_ROOT)}`);
 }
 
 buildPlugin().catch((err) => {

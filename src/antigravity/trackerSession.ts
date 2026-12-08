@@ -90,21 +90,10 @@ interface PersistedPluginState {
 
 export class PluginStateStore {
   private state: PersistedPluginState = { selectedFiles: {}, knownWorkspaces: [], settings: {} };
+  private lastLoadedMtimeMs = 0;
 
   constructor(private readonly stateFilePath?: string) {
-    if (this.stateFilePath && fs.existsSync(this.stateFilePath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8')) as Partial<PersistedPluginState>;
-        this.state = {
-          selectedFiles: parsed.selectedFiles && typeof parsed.selectedFiles === 'object' ? { ...parsed.selectedFiles } : {},
-          activeWorkspaceRoot: typeof parsed.activeWorkspaceRoot === 'string' ? parsed.activeWorkspaceRoot : undefined,
-          knownWorkspaces: Array.isArray(parsed.knownWorkspaces) ? parsed.knownWorkspaces.map(String) : [],
-          settings: parsed.settings && typeof parsed.settings === 'object' ? { ...parsed.settings } : {},
-        };
-      } catch {
-        this.state = { selectedFiles: {}, knownWorkspaces: [], settings: {} };
-      }
-    }
+    this.loadFromDisk();
   }
 
   public get storageDir(): string | undefined {
@@ -112,10 +101,12 @@ export class PluginStateStore {
   }
 
   public getSelectedFile(workspaceKey: string): string | undefined {
+    this.reloadIfChanged();
     return this.state.selectedFiles[workspaceKey];
   }
 
   public setSelectedFile(workspaceKey: string, filePath: string | undefined): void {
+    this.reloadIfChanged();
     if (filePath) {
       this.state.selectedFiles[workspaceKey] = filePath;
     } else {
@@ -125,6 +116,7 @@ export class PluginStateStore {
   }
 
   public getActiveWorkspaceRoot(): string | undefined {
+    this.reloadIfChanged();
     return this.state.activeWorkspaceRoot;
   }
 
@@ -132,6 +124,7 @@ export class PluginStateStore {
     if (!root || !fs.existsSync(root)) {
       return;
     }
+    this.reloadIfChanged();
     const resolved = path.resolve(root);
     this.state.activeWorkspaceRoot = resolved;
     const key = normalizeFsPathKey(resolved);
@@ -145,10 +138,12 @@ export class PluginStateStore {
   }
 
   public getKnownWorkspaces(): string[] {
+    this.reloadIfChanged();
     return [...this.state.knownWorkspaces];
   }
 
   public getSettings(): ExtensionSettings {
+    this.reloadIfChanged();
     const merged: ExtensionSettings = {
       ...DEFAULT_ANTIGRAVITY_SETTINGS,
       ...this.state.settings,
@@ -162,6 +157,7 @@ export class PluginStateStore {
   }
 
   public updateSettings(patch: Partial<ExtensionSettings>): ExtensionSettings {
+    this.reloadIfChanged();
     this.state.settings = { ...this.state.settings, ...patch };
     const current = this.getSettings();
     undoRedoManager.setMaxStackSize(current.undoRedoStackSize);
@@ -169,12 +165,55 @@ export class PluginStateStore {
     return current;
   }
 
+  private loadFromDisk(): void {
+    if (!this.stateFilePath || !fs.existsSync(this.stateFilePath)) {
+      return;
+    }
+    try {
+      const stat = fs.statSync(this.stateFilePath);
+      const parsed = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8')) as Partial<PersistedPluginState>;
+      this.state = {
+        selectedFiles: parsed.selectedFiles && typeof parsed.selectedFiles === 'object' ? { ...parsed.selectedFiles } : {},
+        activeWorkspaceRoot: typeof parsed.activeWorkspaceRoot === 'string' ? parsed.activeWorkspaceRoot : undefined,
+        knownWorkspaces: Array.isArray(parsed.knownWorkspaces) ? parsed.knownWorkspaces.map(String) : [],
+        settings: parsed.settings && typeof parsed.settings === 'object' ? { ...parsed.settings } : {},
+      };
+      this.lastLoadedMtimeMs = stat.mtimeMs;
+    } catch {
+      // Keep current in-memory state on transient read/parse errors
+    }
+  }
+
+  private reloadIfChanged(): void {
+    if (!this.stateFilePath) {
+      return;
+    }
+    try {
+      if (!fs.existsSync(this.stateFilePath)) {
+        return;
+      }
+      const stat = fs.statSync(this.stateFilePath);
+      if (stat.mtimeMs !== this.lastLoadedMtimeMs) {
+        this.loadFromDisk();
+      }
+    } catch {
+      // Ignore transient stat race
+    }
+  }
+
   private persist(): void {
     if (!this.stateFilePath) {
       return;
     }
     fs.mkdirSync(path.dirname(this.stateFilePath), { recursive: true });
-    fs.writeFileSync(this.stateFilePath, JSON.stringify(this.state, null, 2), 'utf8');
+    const tmp = `${this.stateFilePath}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
+    fs.renameSync(tmp, this.stateFilePath);
+    try {
+      this.lastLoadedMtimeMs = fs.statSync(this.stateFilePath).mtimeMs;
+    } catch {
+      // Ignore stat error
+    }
   }
 }
 

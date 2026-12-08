@@ -138,15 +138,41 @@ function renderRows(env: InboxViewEnv, state: InboxViewState): string {
 }
 
 export function renderInboxView(env: InboxViewEnv, state: InboxViewState): string {
-  const pending = env.entries.filter(function (e) { return !isHandled(e); }).length;
-  let html = '<div class="panel-head"><div class="panel-head-text">' + pending + ' to handle · ' +
-    (env.entries.length - pending) + ' imported, linked or discarded</div></div>';
+  const pendingEntries = env.entries.filter(function (e) { return !isHandled(e); });
+  const pending = pendingEntries.length;
+  const handled = env.entries.length - pending;
+  const scoped = state.showHandled ? env.entries : pendingEntries;
+  const callsCount = scoped.filter(function (e) { return e.kind === 'call'; }).length;
+  const diaryCount = scoped.filter(function (e) { return e.kind === 'diary'; }).length;
+
+  let html = '<div class="tab-overview">';
+  html += '<div class="panel-head"><div class="panel-head-text">' + pending + ' to handle · ' +
+    handled + ' imported, linked or discarded</div></div>';
+
+  if (env.entries.length > 0) {
+    const kpiBtn = function (act: string, extraAttr: string, count: number, label: string, cls: string, countCls: string, active: boolean, title: string): string {
+      return '<button type="button" class="stat ' + cls + (active ? ' active' : '') + '" data-act="' + act + '"' + extraAttr +
+        ' aria-pressed="' + String(active) + '" title="' + esc(title) + '">' +
+        '<span class="stat-count' + (countCls ? ' ' + countCls : '') + '">' + count + '</span>' +
+        '<span class="stat-label">' + label + '</span>' +
+        '</button>';
+    };
+    html += '<div class="stats stats-compact" role="group" aria-label="Filter inbox entries">';
+    html += kpiBtn('quick-inbox-pending', '', pending, 'Pending', 'stat-total', '',
+      state.kind === 'all' && !state.showHandled, 'Show pending action items');
+    html += kpiBtn('quick-inbox-kind', ' data-kind="call" data-count-kind="call"', callsCount, 'Calls', 'stat-info', 'info-color',
+      state.kind === 'call', 'Filter action items from calls');
+    html += kpiBtn('quick-inbox-kind', ' data-kind="diary" data-count-kind="diary"', diaryCount, 'Diary', 'stat-future', 'future-color',
+      state.kind === 'diary', 'Filter action items from diary');
+    html += kpiBtn('quick-inbox-handled', '', handled, 'Handled', 'stat-done', 'done-color',
+      state.showHandled, 'Toggle imported, linked and discarded entries');
+    html += '</div>';
+  }
+
   html += '<div class="decision-filters">';
-  html += '<select data-act="filter-kind">' + [['all', 'Calls and diary'], ['call', 'Calls'], ['diary', 'Diary']].map(function (o) {
-    return '<option value="' + o[0] + '"' + (state.kind === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
-  }).join('') + '</select>';
   html += '<input type="text" class="search-input" data-act="filter-q" placeholder="Search action items…" value="' + esc(state.q) + '">';
   html += '<label class="inbox-toggle"><input type="checkbox" data-act="filter-handled"' + (state.showHandled ? ' checked' : '') + '> show handled</label>';
+  html += '</div>';
   html += '</div>';
   html += '<div class="inbox-list" data-role="rows">' + renderRows(env, state) + '</div>';
   return html;
@@ -160,6 +186,34 @@ export function bindInboxView(root: HTMLElement, env: InboxViewEnv, state: Inbox
     const row = el.closest('.inbox-entry') as HTMLElement | null;
     const key = row ? row.getAttribute('data-key') : '';
     return env.entries.filter(function (e) { return e.key === key; })[0];
+  };
+  const syncFilterUi = function (): void {
+    const scoped = state.showHandled ? env.entries : env.entries.filter(function (e) { return !isHandled(e); });
+    const callCount = scoped.filter(function (e) { return e.kind === 'call'; }).length;
+    const diaryCount = scoped.filter(function (e) { return e.kind === 'diary'; }).length;
+    const callCountEl = root.querySelector('[data-count-kind="call"] .stat-count');
+    if (callCountEl) { callCountEl.textContent = String(callCount); }
+    const diaryCountEl = root.querySelector('[data-count-kind="diary"] .stat-count');
+    if (diaryCountEl) { diaryCountEl.textContent = String(diaryCount); }
+
+    const pendingBtn = root.querySelector<HTMLElement>('[data-act="quick-inbox-pending"]');
+    if (pendingBtn) {
+      const active = state.kind === 'all' && !state.showHandled;
+      pendingBtn.classList.toggle('active', active);
+      pendingBtn.setAttribute('aria-pressed', String(active));
+    }
+    root.querySelectorAll<HTMLElement>('[data-act="quick-inbox-kind"]').forEach(function (btn) {
+      const active = btn.getAttribute('data-kind') === state.kind;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    const handledBtn = root.querySelector<HTMLElement>('[data-act="quick-inbox-handled"]');
+    if (handledBtn) {
+      handledBtn.classList.toggle('active', state.showHandled);
+      handledBtn.setAttribute('aria-pressed', String(state.showHandled));
+    }
+    const handledCheck = root.querySelector<HTMLInputElement>('[data-act="filter-handled"]');
+    if (handledCheck) { handledCheck.checked = state.showHandled; }
   };
   const refreshRows = function (): void {
     const rows = root.querySelector('[data-role="rows"]');
@@ -184,6 +238,24 @@ export function bindInboxView(root: HTMLElement, env: InboxViewEnv, state: Inbox
     if (!act) { return; }
     const entry = entryOf(act);
     switch (act.getAttribute('data-act')) {
+      case 'quick-inbox-pending':
+        state.kind = 'all';
+        state.showHandled = false;
+        syncFilterUi();
+        refreshRows();
+        break;
+      case 'quick-inbox-kind': {
+        const nextKind = act.getAttribute('data-kind') || 'all';
+        state.kind = state.kind === nextKind ? 'all' : nextKind;
+        syncFilterUi();
+        refreshRows();
+        break;
+      }
+      case 'quick-inbox-handled':
+        state.showHandled = !state.showHandled;
+        syncFilterUi();
+        refreshRows();
+        break;
       case 'mention-inbox':
         e.stopPropagation();
         if (entry) {
@@ -233,8 +305,8 @@ export function bindInboxView(root: HTMLElement, env: InboxViewEnv, state: Inbox
     const target = e.target as HTMLInputElement & HTMLSelectElement;
     if (target.classList.contains('inbox-destination')) { prefillIds(); return; }
     switch (target.getAttribute('data-act')) {
-      case 'filter-kind': state.kind = target.value; refreshRows(); break;
-      case 'filter-handled': state.showHandled = target.checked; refreshRows(); break;
+      case 'filter-kind': state.kind = target.value; syncFilterUi(); refreshRows(); break;
+      case 'filter-handled': state.showHandled = target.checked; syncFilterUi(); refreshRows(); break;
     }
   });
 

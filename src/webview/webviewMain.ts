@@ -142,6 +142,10 @@ function applyFilter(): void {
 
 // ── Render item ──────────────────────────────────────────────────────────────
 
+function isChatContextEnabled(): boolean {
+  return Boolean(initData && initData.hostKind === 'antigravity' && initData.chatContextEnabled !== false);
+}
+
 function renderItem(item: OpenItem, origIdx: number): string {
   const gitStatus = (currentGitState && currentGitState.itemStatus[item.rawLine]) || 'clean';
   const gitClass = gitStatus !== 'clean' && currentSettings && currentSettings.gitHighlight ? ' git-' + gitStatus : '';
@@ -208,10 +212,10 @@ function renderItem(item: OpenItem, origIdx: number): string {
   }
 
   const textHtml = (currentSettings && currentSettings.gitHighlight && currentSettings.gitShowInlineDiff && currentGitState && currentGitState.itemDiffHtml[item.rawLine]) || renderMarkdownLinks(esc(item.text));
-  const isAntigravity = Boolean(initData && initData.hostKind === 'antigravity');
+  const canMention = isChatContextEnabled();
   const itemCtxKey = 'item:' + (item.id || item.rawLine || '');
-  const mentionBtn = isAntigravity
-    ? '<button class="btn-mention' + (selectedContextSet().has(itemCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="item" data-ctx-key="' + esc(itemCtxKey) + '" data-raw="' + rawKey + '" title="Toggle @ mention in Antigravity chat">@</button>'
+  const mentionBtn = canMention
+    ? '<button class="btn-mention' + (selectedContextSet().has(itemCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="item" data-ctx-key="' + esc(itemCtxKey) + '" data-raw="' + rawKey + '" title="Attach or remove @ context pill in chat">@</button>'
     : '';
 
   return (
@@ -230,7 +234,7 @@ function renderItem(item: OpenItem, origIdx: number): string {
     noteHtml +
     '</div>' +
     mentionBtn +
-    ((isV2() || isAntigravity)
+    ((isV2() || canMention)
       ? '<button class="btn-item-menu" title="Actions for this item">&#8943;</button>'
       : '') +
     '<button class="btn-delete" data-raw="' + rawKey + '" title="Delete item">&#10005;</button>' +
@@ -286,13 +290,13 @@ function renderModuleCard(mod: Module, idx: number, settings: ExtensionSettings)
   const collapsed = settings.collapseByDefault || mod.isArchive ? ' collapsed' : '';
   const modRawKey = encodeURIComponent(mod.rawLine || '');
 
-  const isAntigravity = Boolean(initData && initData.hostKind === 'antigravity');
+  const canMention = isChatContextEnabled();
 
   const subHtml = mod.subSections.map(function (sub) {
     const subRawKey = encodeURIComponent(sub.rawLine || '');
     const subCtxKey = 'subsection:' + (sub.rawLine || '');
-    const subMentionBtn = isAntigravity
-      ? '<button class="btn-mention' + (selectedContextSet().has(subCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="subsection" data-ctx-key="' + esc(subCtxKey) + '" data-mod-raw="' + modRawKey + '" data-sub-raw="' + subRawKey + '" title="Toggle sub-section @ context / comment">@</button>'
+    const subMentionBtn = canMention
+      ? '<button class="btn-mention' + (selectedContextSet().has(subCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="subsection" data-ctx-key="' + esc(subCtxKey) + '" data-mod-raw="' + modRawKey + '" data-sub-raw="' + subRawKey + '" title="Attach or remove sub-section @ context pill">@</button>'
       : '';
     return (
       '<div class="subsection" data-sub-raw="' + subRawKey + '">' +
@@ -308,8 +312,8 @@ function renderModuleCard(mod: Module, idx: number, settings: ExtensionSettings)
   }).join('');
 
   const modCtxKey = 'module:' + (mod.rawLine || '');
-  const modMentionBtn = isAntigravity
-    ? '<button class="btn-mention' + (selectedContextSet().has(modCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="module" data-ctx-key="' + esc(modCtxKey) + '" data-mod-raw="' + modRawKey + '" title="Toggle module @ mention in Antigravity chat">@</button>'
+  const modMentionBtn = canMention
+    ? '<button class="btn-mention' + (selectedContextSet().has(modCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="module" data-ctx-key="' + esc(modCtxKey) + '" data-mod-raw="' + modRawKey + '" title="Attach or remove module @ context pill">@</button>'
     : '';
 
   return (
@@ -678,60 +682,19 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   html += '<button class="btn-icon btn-font" id="fontIncBtn" title="Increase font size">A+</button>';
   html += '</span>';
 
+  const canMentionHeader = isChatContextEnabled();
+  const isGlobalSurface = Boolean(initData && initData.surfaceKind === 'global');
   if (isAntigravity && data.filePath) {
     html += '<button class="btn-secondary" id="validateBacklogBtn" title="Validate Schema v2 rules, links, and ADR register">Check</button>';
-    html += '<button class="btn-secondary" id="sendSummaryChatBtn" title="Attach backlog summary to chat">Chat &#8599;</button>';
+    if (canMentionHeader) {
+      html += '<button class="btn-secondary" id="sendSummaryChatBtn" title="Attach backlog summary pill to chat">Chat &#8599;</button>';
+    }
   }
-  if (data.filePath) { html += '<button class="btn-secondary" id="openFileBtn">Raw &#8599;</button>'; }
+  if (data.filePath && !isGlobalSurface) { html += '<button class="btn-secondary" id="openFileBtn">Raw &#8599;</button>'; }
   html += '</div></div>';
-  if (data.lastUpdated) { html += '<div class="last-updated">Last updated: ' + esc(data.lastUpdated) + '</div>'; }
-  html += '</div>';
 
-  // stats
-  html += '<div class="stats">';
-  if (v2) {
-    // Schema v2: coverage is product truth only — [x] with `Impl`, over items that are neither future nor archived.
-    html += '<div class="stat stat-total" title="Items counted for coverage (excludes future and archived)"><span class="stat-count">' + s.counted + '</span><span class="stat-label">Tracked</span></div>';
-    html += '<div class="stat stat-done" title="Checked and backed by `Impl` evidence"><span class="stat-count done-color">' + s.completed + '</span><span class="stat-label">Implemented</span></div>';
-    html += '<div class="stat stat-partial"><span class="stat-count partial-color">' + s.partial + '</span><span class="stat-label">Partial</span></div>';
-    if (s.rework > 0) { html += '<div class="stat stat-rework" title="Built under a superseded decision"><span class="stat-count rework-color">' + s.rework + '</span><span class="stat-label">Rework</span></div>'; }
-    html += '<div class="stat stat-open"><span class="stat-count">' + s.open + '</span><span class="stat-label">Open</span></div>';
-    if (s.future > 0) { html += '<div class="stat stat-future"><span class="stat-count future-color">' + s.future + '</span><span class="stat-label">Future</span></div>'; }
-    html += '<div class="stat stat-pct" title="Implemented / Tracked"><span class="stat-count pct-color">' + pct + '%</span><span class="stat-label">Coverage</span></div>';
-  } else {
-    html += '<div class="stat stat-total"><span class="stat-count">' + s.total + '</span><span class="stat-label">Total</span></div>';
-    html += '<div class="stat stat-done"><span class="stat-count done-color">' + s.done + '</span><span class="stat-label">Done</span></div>';
-    html += '<div class="stat stat-partial"><span class="stat-count partial-color">' + s.partial + '</span><span class="stat-label">Partial</span></div>';
-    html += '<div class="stat stat-open"><span class="stat-count">' + s.open + '</span><span class="stat-label">Open</span></div>';
-    if (s.future > 0) { html += '<div class="stat stat-future"><span class="stat-count future-color">' + s.future + '</span><span class="stat-label">Future</span></div>'; }
-    html += '<div class="stat stat-pct"><span class="stat-count pct-color">' + pct + '%</span><span class="stat-label">Complete</span></div>';
-  }
-  html += '</div>';
-  html += '<div class="progress-wrap"><div class="progress-bar" style="width:' + pct + '%"></div></div>';
-
-  if (v2) {
-    // Evidence filter. Counts cover every item so they match what the filter shows;
-    // the coverage-oriented breakdown (active items only) stays in data.stats.evidence.
-    const byEvidence: Record<string, number> = { Impl: 0, Proto: 0, Spec: 0, TBD: 0, none: 0 };
-    data.modules.forEach(function (m) {
-      m.items.concat(m.subSections.reduce(function (a: OpenItem[], sub) { return a.concat(sub.items); }, []))
-        .forEach(function (i) { byEvidence[i.evidence || 'none']++; });
-    });
-    const evBtn = function (key: string, label: string, n: number, cls: string): string {
-      return '<button class="evidence-btn ' + cls + '" data-evidence="' + key + '">' + label + ' <span class="evidence-count">' + n + '</span></button>';
-    };
-    html += '<div class="evidence-bar" title="Filter by evidence: Impl = product, Proto = prototype only, Spec = specified, TBD = decision pending">';
-    html += evBtn('all', 'All evidence', s.total, 'evidence-all');
-    html += evBtn('Impl', 'Impl', byEvidence.Impl, 'evidence-Impl');
-    html += evBtn('Proto', 'Proto', byEvidence.Proto, 'evidence-Proto');
-    html += evBtn('Spec', 'Spec', byEvidence.Spec, 'evidence-Spec');
-    html += evBtn('TBD', 'TBD', byEvidence.TBD, 'evidence-TBD');
-    if (byEvidence.none > 0) { html += evBtn('none', 'No tag', byEvidence.none, 'evidence-none'); }
-    if (s.issues > 0) { html += '<span class="issues-summary" title="Items with line-level issues (hover ⚠ on an item). Run the skill\'s check_open_items.py for full validation.">⚠ ' + s.issues + ' issues</span>'; }
-    html += '</div>';
-  }
-
-  // Git Status Panel
+  // Compact global metadata row: Last updated + inline Git status pill
+  let gitPillHtml = '';
   if (settings.gitIntegration && currentGitState && currentGitState.isRepo && currentGitState.status !== 'error') {
     const gitClass = currentGitState.status === 'clean' ? 'git-clean' : 'git-dirty';
     const gitText = currentGitState.status === 'clean' ? 'Git: Clean' : 'Git: Modified';
@@ -749,56 +712,123 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
       }
       gitStats += '</span>';
     }
-
-    html += (
-      '<div class="git-status-panel ' + gitClass + '">' +
-      '<div class="git-info">' +
-      '<span class="git-icon">&#9670; git</span>' +
+    gitPillHtml =
+      '<div class="git-inline-pill ' + gitClass + '" title="Git working tree status for this backlog">' +
+      '<span class="git-dot" aria-hidden="true"></span>' +
       '<span class="git-status-text">' + gitText + '</span>' +
       gitStats +
-      '</div>' +
-      '</div>'
-    );
+      '</div>';
   }
+  if (data.lastUpdated || gitPillHtml) {
+    html += '<div class="meta-row">';
+    if (data.lastUpdated) {
+      html += '<div class="last-updated">Last updated: ' + esc(data.lastUpdated) + '</div>';
+    }
+    html += gitPillHtml;
+    html += '</div>';
+  }
+  html += '</div>';
 
-  // controls
-  html += '<div class="controls"><div class="controls-top">';
-  html += '<input type="text" id="searchInput" class="search-input" placeholder="Filter items..." autocomplete="off" />';
-  html += '<select id="sortSelect" class="sort-select">';
-  html += '<option value="manual">As in file</option><option value="status">By status</option>';
-  html += '<option value="alpha">Alphabetical</option><option value="done-last">Done last</option><option value="done-first">Done first</option>';
-  html += '</select></div><div class="filters">';
-  html += '<button class="filter-btn" data-filter="all">All (' + s.total + ')</button>';
-  html += '<button class="filter-btn" data-filter="open">&#9744; Open (' + s.open + ')</button>';
-  html += '<button class="filter-btn" data-filter="partial">&#128260; Partial (' + s.partial + ')</button>';
-  if (v2 && s.rework > 0) { html += '<button class="filter-btn" data-filter="rework">&#9851;&#65039; Rework (' + s.rework + ')</button>'; }
-  if (settings.showDoneItems) { html += '<button class="filter-btn" data-filter="done">&#9989; Done (' + s.done + ')</button>'; }
-  if (settings.showFutureItems && s.future > 0) { html += '<button class="filter-btn" data-filter="future">&#128302; Future (' + s.future + ')</button>'; }
-  if (v2 && s.archived > 0) { html += '<button class="filter-btn" data-filter="archived">&#9940; Archived (' + s.archived + ')</button>'; }
-  html += '</div></div>';
-
-  // tabs — shown as soon as there is a register or an inbox to look at
+  // Global navigation tabs (fixed height across all 3 views)
   const reg = register();
   const pendingInbox = inboxEntries().filter(function (e) { return !e.linkedItemId && !e.discarded; }).length;
   const showTabs = v2 || reg.decisions.length > 0 || inboxEntries().length > 0;
   if (showTabs) {
     const decisionIssues = reg.decisions.filter(function (d) { return d.issues.length > 0; }).length +
       Object.keys(reg.unknownRefs).length;
-    html += '<div class="tabs">';
-    html += '<button class="tab-btn" data-tab="items">Items <span class="tab-count">' + s.counted + '</span></button>';
-    html += '<button class="tab-btn" data-tab="decisions">Decisions <span class="tab-count">' + reg.decisions.length + '</span>' +
+    html += '<div class="tabs" role="tablist">';
+    html += '<button type="button" class="tab-btn" role="tab" data-tab="items">Items <span class="tab-count">' + s.counted + '</span></button>';
+    html += '<button type="button" class="tab-btn" role="tab" data-tab="decisions">Decisions <span class="tab-count">' + reg.decisions.length + '</span>' +
       (decisionIssues ? '<span class="tab-warn" title="' + decisionIssues + ' register issues">⚠</span>' : '') + '</button>';
-    html += '<button class="tab-btn" data-tab="inbox">Inbox <span class="tab-count">' + pendingInbox + '</span></button>';
+    html += '<button type="button" class="tab-btn" role="tab" data-tab="inbox">Inbox <span class="tab-count">' + pendingInbox + '</span></button>';
     html += '</div>';
   } else {
     activeTab = 'items';
   }
 
-  // End topbar
+  // End sticky global topbar
   html += '</div>';
 
-  // modules grid
+  // Items tab panel (overview + filters + modules grid)
   html += '<div class="tab-panel" id="tabItems">';
+  html += '<div class="tab-overview">';
+
+  // Compact coverage & progress strip
+  const covTitle = v2
+    ? 'Product coverage: checked items backed by `Impl` evidence over tracked items (excludes future and archived)'
+    : 'Completion progress across all items';
+  const covLabel = v2 ? 'Coverage' : 'Complete';
+  const covRatio = v2 ? (s.completed + '/' + s.counted + ' tracked') : (s.done + '/' + s.total);
+  html += '<div class="coverage-strip" title="' + esc(covTitle) + '">';
+  html += '<span class="coverage-label">' + covLabel + '</span>';
+  html += '<strong class="coverage-pct pct-color">' + pct + '%</strong>';
+  html += '<span class="coverage-ratio">' + covRatio + '</span>';
+  html += '<div class="progress-wrap"><div class="progress-bar" style="width:' + pct + '%"></div></div>';
+  if (v2 && s.issues > 0) {
+    html += '<span class="issues-summary" title="Items with line-level issues (hover ⚠ on an item). Run the skill\'s check_open_items.py for full validation.">⚠ ' + s.issues + (s.issues === 1 ? ' issue' : ' issues') + '</span>';
+  }
+  html += '</div>';
+
+  // Interactive KPI strip (unifies stats + status filter buttons)
+  const statBtn = function (filterKey: string, count: number, label: string, cls: string, countCls: string, title: string): string {
+    return '<button type="button" class="stat filter-btn ' + cls + '" data-filter="' + filterKey + '" title="' + esc(title) + '">' +
+      '<span class="stat-count' + (countCls ? ' ' + countCls : '') + '">' + count + '</span>' +
+      '<span class="stat-label">' + label + '</span>' +
+      '</button>';
+  };
+  html += '<div class="stats" role="group" aria-label="Filter items by status">';
+  html += statBtn('all', s.total, 'All', 'stat-total', '',
+    v2 ? ('Show all ' + s.total + ' items (' + s.counted + ' tracked for coverage)') : ('Show all ' + s.total + ' items'));
+  if (settings.showDoneItems) {
+    const doneTitle = v2
+      ? ('Filter done items (' + s.completed + ' backed by `Impl` evidence)')
+      : 'Filter done items';
+    html += statBtn('done', s.done, 'Done', 'stat-done', 'done-color', doneTitle);
+  }
+  html += statBtn('open', s.open, 'Open', 'stat-open', '', 'Filter open items');
+  html += statBtn('partial', s.partial, 'Partial', 'stat-partial', 'partial-color', 'Filter partial items');
+  if (v2 && s.rework > 0) {
+    html += statBtn('rework', s.rework, 'Rework', 'stat-rework', 'rework-color', 'Built under a superseded decision');
+  }
+  if (settings.showFutureItems && s.future > 0) {
+    html += statBtn('future', s.future, 'Future', 'stat-future', 'future-color', 'Future items (excluded from coverage)');
+  }
+  if (v2 && s.archived > 0) {
+    html += statBtn('archived', s.archived, 'Archived', 'stat-archived', 'archived-color', 'Archived items (excluded from coverage)');
+  }
+  html += '</div>';
+
+  // Search + sort
+  html += '<div class="controls"><div class="controls-top">';
+  html += '<input type="text" id="searchInput" class="search-input" placeholder="Filter items..." autocomplete="off" />';
+  html += '<select id="sortSelect" class="sort-select">';
+  html += '<option value="manual">As in file</option><option value="status">By status</option>';
+  html += '<option value="alpha">Alphabetical</option><option value="done-last">Done last</option><option value="done-first">Done first</option>';
+  html += '</select></div></div>';
+
+  // Evidence filter bar (schema v2)
+  if (v2) {
+    // Counts cover every item so they match what the filter shows;
+    // the coverage-oriented breakdown (active items only) stays in data.stats.evidence.
+    const byEvidence: Record<string, number> = { Impl: 0, Proto: 0, Spec: 0, TBD: 0, none: 0 };
+    data.modules.forEach(function (m) {
+      m.items.concat(m.subSections.reduce(function (a: OpenItem[], sub) { return a.concat(sub.items); }, []))
+        .forEach(function (i) { byEvidence[i.evidence || 'none']++; });
+    });
+    const evBtn = function (key: string, label: string, n: number, cls: string): string {
+      return '<button type="button" class="evidence-btn ' + cls + '" data-evidence="' + key + '">' + label + ' <span class="evidence-count">' + n + '</span></button>';
+    };
+    html += '<div class="evidence-bar" title="Filter by evidence: Impl = product, Proto = prototype only, Spec = specified, TBD = decision pending">';
+    html += evBtn('all', 'All evidence', s.total, 'evidence-all');
+    html += evBtn('Impl', 'Impl', byEvidence.Impl, 'evidence-Impl');
+    html += evBtn('Proto', 'Proto', byEvidence.Proto, 'evidence-Proto');
+    html += evBtn('Spec', 'Spec', byEvidence.Spec, 'evidence-Spec');
+    html += evBtn('TBD', 'TBD', byEvidence.TBD, 'evidence-TBD');
+    if (byEvidence.none > 0) { html += evBtn('none', 'No tag', byEvidence.none, 'evidence-none'); }
+    html += '</div>';
+  }
+
+  html += '</div>'; // end .tab-overview
   html += '<div class="modules" id="modulesGrid">';
   data.modules.forEach(function (mod, idx) { html += renderModuleCard(mod, idx, settings); });
   html += '</div>';
@@ -812,11 +842,17 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
 
   app.innerHTML = html;
 
-  // restore sort + filter
+  // restore sort + filter (fallback to 'all' if stored filter has no visible button)
   const sortSelect = document.getElementById('sortSelect') as HTMLSelectElement | null;
   if (sortSelect) { sortSelect.value = currentSort; }
-  document.querySelectorAll('.filter-btn').forEach(function (btn) {
-    btn.classList.toggle('active', btn.getAttribute('data-filter') === activeFilter);
+  const filterBtns = Array.from(document.querySelectorAll('.filter-btn'));
+  if (!filterBtns.some(function (b) { return b.getAttribute('data-filter') === activeFilter; })) {
+    activeFilter = 'all';
+  }
+  filterBtns.forEach(function (btn) {
+    const isAct = btn.getAttribute('data-filter') === activeFilter;
+    btn.classList.toggle('active', isAct);
+    btn.setAttribute('aria-pressed', String(isAct));
   });
   document.querySelectorAll('.evidence-btn').forEach(function (btn) {
     btn.classList.toggle('active', btn.getAttribute('data-evidence') === activeEvidence);
@@ -1052,11 +1088,18 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     searchInput.addEventListener('input', function (e) { searchQuery = (e.target as HTMLInputElement).value; saveState(); applyFilter(); });
   }
 
-  // filter buttons
+  // filter buttons (interactive KPI strip)
   document.querySelectorAll('.filter-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
-      document.querySelectorAll('.filter-btn').forEach(function (b) { b.classList.remove('active'); });
-      btn.classList.add('active'); activeFilter = btn.getAttribute('data-filter') || 'all'; saveState(); applyFilter();
+      const targetFilter = btn.getAttribute('data-filter') || 'all';
+      activeFilter = activeFilter === targetFilter && targetFilter !== 'all' ? 'all' : targetFilter;
+      document.querySelectorAll('.filter-btn').forEach(function (b) {
+        const isAct = b.getAttribute('data-filter') === activeFilter;
+        b.classList.toggle('active', isAct);
+        b.setAttribute('aria-pressed', String(isAct));
+      });
+      saveState();
+      applyFilter();
     });
   });
 
@@ -1082,11 +1125,9 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
       if (el) { el.style.display = key === tab ? '' : 'none'; }
     });
     document.querySelectorAll('.tab-btn').forEach(function (b) {
-      b.classList.toggle('active', b.getAttribute('data-tab') === tab);
-    });
-    // Item stats and filters belong to the Items tab only.
-    document.querySelectorAll<HTMLElement>('.stats, .progress-wrap, .evidence-bar, .controls').forEach(function (el) {
-      el.style.display = tab === 'items' ? '' : 'none';
+      const isAct = b.getAttribute('data-tab') === tab;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-selected', String(isAct));
     });
     saveState();
   }
@@ -1120,7 +1161,7 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     items: allItems(data),
     schemaV2: data.schemaVersion === 2,
     standalone: false,
-    allowContextSelect: isAntigravity,
+    allowContextSelect: isChatContextEnabled(),
     selectedContextKeys: selectedContextSet(),
     onFocusItem: focusItem,
     onStateChange: function (next) { decisionState = next; saveState(); },
@@ -1138,7 +1179,7 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   const inboxEnv = {
     entries: inboxEntries(),
     modules: data.modules,
-    allowContextSelect: isAntigravity,
+    allowContextSelect: isChatContextEnabled(),
     selectedContextKeys: selectedContextSet(),
     onFocusItem: focusItem,
     onStateChange: saveState,
@@ -1292,11 +1333,11 @@ function renderItemMenu(rawLine: string): string {
       '<input type="text" class="menu-rework-delta" placeholder="Oggi: … → Target: …">' +
       '<button class="btn-secondary" data-menu="rework"' + (current.length ? '' : ' disabled title="The item references no decision yet"') + '>Apply</button></div>';
   }
-  if (initData && initData.hostKind === 'antigravity') {
+  if (isChatContextEnabled()) {
     rows +=
       '<div class="item-menu-row"><span class="item-menu-label">Antigravity Chat</span>' +
-      '<button class="btn-secondary" data-menu="chat-attach" title="Queue this item as context for your next chat message">+ Add to context</button>' +
-      '<button class="btn-secondary" data-menu="chat-comment" title="Select this item and write a specific comment for your next message">Add @ comment</button></div>';
+      '<button class="btn-secondary" data-menu="chat-attach" title="Attach this item as a context pill for your next chat message">+ Add to context</button>' +
+      '<button class="btn-secondary" data-menu="chat-comment" title="Attach this item and write a specific note for your next message">Add @ note</button></div>';
   }
   return '<div class="item-menu-panel" data-raw="' + encodeURIComponent(rawLine) + '">' +
     rows +
@@ -1341,7 +1382,11 @@ function focusItem(label: string, highlightLabel?: string): void {
   activeFilter = 'all'; activeEvidence = 'all'; searchQuery = '';
   const search = document.getElementById('searchInput') as HTMLInputElement | null;
   if (search) { search.value = ''; }
-  document.querySelectorAll('.filter-btn').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-filter') === 'all'); });
+  document.querySelectorAll('.filter-btn').forEach(function (b) {
+    const isAct = b.getAttribute('data-filter') === 'all';
+    b.classList.toggle('active', isAct);
+    b.setAttribute('aria-pressed', String(isAct));
+  });
   document.querySelectorAll('.evidence-btn').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-evidence') === 'all'); });
   applyFilter();
   const card = target.closest('.module-card');

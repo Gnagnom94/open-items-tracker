@@ -1,5 +1,5 @@
-// Persistent cross-process store for staged @ context selections and Implementation-Plan-style comments.
-// Shared across sidecars/panel/main.mjs, mcp/server.mjs, and hooks/inject-context.mjs (PreInvocation).
+// Persistent cross-process store for staged @ context selections and optional review notes.
+// Shared across mcp/server.mjs and hooks/workspace-hook.mjs.
 
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -24,6 +24,8 @@ export interface StagedPieceInput {
   key: string;
   kind: StagedContextKind;
   shortLabel: string;
+  title?: string;
+  detail?: string;
   comment?: string;
   itemId?: string;
   rawLine?: string;
@@ -38,6 +40,7 @@ export interface StagedPieceInput {
 
 export interface StagedEntry extends StagedPieceInput {
   resolvedMarkdown: string;
+  modelContextText?: string;
   stagedAt: string;
 }
 
@@ -55,6 +58,7 @@ export interface StagedBundle {
 
 interface PersistedStagedContextFile {
   bundles: Record<string, StagedBundle>;
+  lastTurns?: Record<string, string>;
 }
 
 export interface PreInvocationConsumeResult {
@@ -63,6 +67,208 @@ export interface PreInvocationConsumeResult {
   attachedLabels: string[];
   workspaceRoot?: string;
   consumed: boolean;
+}
+
+function stripMarkdownForPreview(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function clipPreview(text: string, maxLen: number): string {
+  const clean = stripMarkdownForPreview(text);
+  if (clean.length <= maxLen) {
+    return clean;
+  }
+  return clean.slice(0, Math.max(1, maxLen - 1)).trimEnd() + '…';
+}
+
+export function formatPieceForModelContext(
+  session: TrackerSession,
+  workspaceInputs: readonly string[],
+  explicitBacklogPath: string | undefined,
+  piece: StagedPieceInput,
+  resolvedMarkdown?: string
+): string {
+  const snap = resolveSnapshotSyncSafe(session, workspaceInputs, explicitBacklogPath);
+  const fullMarkdown = resolvedMarkdown ?? resolvePieceMarkdown(session, workspaceInputs, explicitBacklogPath, piece);
+  const owningRoot = snap?.ctx.owningRoot ?? workspaceInputs[0] ?? '';
+  const backlogPath = snap?.ctx.backlogPath ?? explicitBacklogPath ?? '';
+  const projectName = owningRoot ? path.basename(owningRoot) : '';
+  const userComment = piece.comment?.trim();
+
+  const cardLines: string[] = [];
+  const metaLines: string[] = [
+    `workspaceRoot: ${owningRoot}`,
+    `backlogPath: ${backlogPath}`,
+    `kind: ${piece.kind}`,
+  ];
+
+  if (piece.kind === 'item') {
+    const match = snap
+      ? flattenDocumentItems(snap.doc).find(e =>
+          (piece.itemId && (e.item.id ?? '').toLowerCase() === piece.itemId.toLowerCase()) ||
+          (piece.rawLine && e.item.rawLine === piece.rawLine)
+        )
+      : undefined;
+    if (match) {
+      const it = match.item;
+      const loc = match.subSectionTitle
+        ? `${match.moduleTitle} > ${match.subSectionTitle}`
+        : match.moduleTitle;
+      const statusBits = [`Stato: ${it.status}`];
+      if (it.evidence) { statusBits.push(`Evidenza: ${it.evidence}`); }
+      if (it.adrRefs && it.adrRefs.length) { statusBits.push(`ADR: ${it.adrRefs.join(', ')}`); }
+      cardLines.push(`[Open Item] ${clipPreview(it.text, 84)}`);
+      cardLines.push(statusBits.join(' · '));
+      cardLines.push(`Sezione: ${stripMarkdownForPreview(loc)}`);
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+      if (it.note) { cardLines.push(`Dettagli: ${clipPreview(it.note, 200)}`); }
+      if (it.id) { metaLines.push(`itemId: ${it.id}`); }
+      metaLines.push(`section: ${loc}`);
+    } else {
+      cardLines.push(`[Open Item] ${clipPreview(piece.title || piece.shortLabel, 84)}`);
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+      if (piece.itemId) { metaLines.push(`itemId: ${piece.itemId}`); }
+    }
+  } else if (piece.kind === 'module') {
+    const mod = snap?.doc.modules.find(m =>
+      (piece.rawLine && m.rawLine === piece.rawLine) ||
+      (piece.moduleTitle && m.title.toLowerCase() === piece.moduleTitle.toLowerCase())
+    );
+    if (mod) {
+      const allModItems = [...mod.items, ...mod.subSections.flatMap(s => s.items)];
+      const doneCount = allModItems.filter(i => i.status === 'done').length;
+      const openCount = allModItems.filter(i => i.status === 'open').length;
+      const reworkCount = allModItems.filter(i => i.status === 'rework').length;
+      const statsBits = [`${allModItems.length} item (${doneCount} done, ${openCount} open${reworkCount ? `, ${reworkCount} rework` : ''})`];
+      if (mod.subSections.length > 0) {
+        statsBits.push(`${mod.subSections.length} sottosezioni`);
+      }
+      cardLines.push(`[Modulo] ${clipPreview(mod.title, 84)}`);
+      cardLines.push(`Riepilogo: ${statsBits.join(' · ')}`);
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+      if (mod.context) { cardLines.push(`Contesto: ${clipPreview(mod.context, 180)}`); }
+      metaLines.push(`moduleTitle: ${mod.title}`);
+    } else {
+      cardLines.push(`[Modulo] ${clipPreview(piece.title || piece.shortLabel, 84)}`);
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+    }
+  } else if (piece.kind === 'subsection') {
+    let parentTitle = piece.moduleTitle ?? '';
+    let foundSub = undefined as { title: string; rawLine: string; items: NonNullable<typeof snap>['doc']['modules'][0]['items'] } | undefined;
+    if (snap) {
+      for (const mod of snap.doc.modules) {
+        const s = mod.subSections.find(sub =>
+          (piece.rawLine && sub.rawLine === piece.rawLine) ||
+          (piece.subSectionTitle && sub.title.toLowerCase() === piece.subSectionTitle.toLowerCase() &&
+            (!piece.moduleTitle || mod.title.toLowerCase() === piece.moduleTitle.toLowerCase()))
+        );
+        if (s) {
+          parentTitle = mod.title;
+          foundSub = s;
+          break;
+        }
+      }
+    }
+    if (foundSub) {
+      const doneCount = foundSub.items.filter(i => i.status === 'done').length;
+      const openCount = foundSub.items.filter(i => i.status === 'open').length;
+      cardLines.push(`[Sezione] ${clipPreview(foundSub.title, 84)}`);
+      cardLines.push(`Modulo: ${stripMarkdownForPreview(parentTitle)}`);
+      cardLines.push(`Riepilogo: ${foundSub.items.length} item (${doneCount} done, ${openCount} open)`);
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+      metaLines.push(`moduleTitle: ${parentTitle}`);
+      metaLines.push(`subSectionTitle: ${foundSub.title}`);
+    } else {
+      cardLines.push(`[Sezione] ${clipPreview(piece.title || piece.shortLabel, 84)}`);
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+    }
+  } else if (piece.kind === 'decision') {
+    const dec = snap?.register.decisions.find(d => d.id.toUpperCase() === (piece.decisionId ?? '').toUpperCase());
+    if (dec) {
+      const statusBits = [`Stato: ${dec.status}`];
+      if (dec.date) { statusBits.push(`Data: ${dec.date}`); }
+      if (dec.governs.length) { statusBits.push(`Governa: ${dec.governs.slice(0, 6).join(', ')}${dec.governs.length > 6 ? '…' : ''}`); }
+      const decSec = dec.sections.find(s => s.key === 'decision' && s.text.trim())
+        ?? dec.sections.find(s => s.text.trim());
+      cardLines.push(`[Decisione] ${dec.id}: ${clipPreview(dec.title, 72)}`);
+      cardLines.push(statusBits.join(' · '));
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+      if (decSec) { cardLines.push(`${decSec.heading}: ${clipPreview(decSec.text, 200)}`); }
+      metaLines.push(`decisionId: ${dec.id}`);
+      if (dec.filePath) { metaLines.push(`decisionFile: ${dec.filePath}`); }
+    } else {
+      cardLines.push(`[Decisione] ${clipPreview(piece.title || piece.shortLabel, 84)}`);
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+      if (piece.decisionId) { metaLines.push(`decisionId: ${piece.decisionId}`); }
+    }
+  } else if (piece.kind === 'decision-section') {
+    const dec = snap?.register.decisions.find(d => d.id.toUpperCase() === (piece.decisionId ?? '').toUpperCase());
+    const sec = dec?.sections.find(s =>
+      (piece.sectionKey && s.key === piece.sectionKey) ||
+      (piece.sectionHeading && s.heading.toLowerCase() === piece.sectionHeading.toLowerCase())
+    );
+    const heading = sec?.heading ?? piece.sectionHeading ?? piece.sectionKey ?? 'Sezione';
+    cardLines.push(`[Sezione ADR] ${piece.decisionId ?? ''} · ${heading}`.trim());
+    if (dec) {
+      cardLines.push(`ADR: ${clipPreview(dec.title, 64)} (${dec.status})`);
+      metaLines.push(`decisionId: ${dec.id}`);
+      if (dec.filePath) { metaLines.push(`decisionFile: ${dec.filePath}`); }
+    }
+    if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+    if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+    if (sec?.text?.trim()) { cardLines.push(`Contenuto: ${clipPreview(sec.text, 200)}`); }
+    metaLines.push(`section: ${piece.sectionKey ?? heading}`);
+  } else if (piece.kind === 'inbox') {
+    const entry = snap?.inbox.find(e => e.key === piece.entryKey);
+    if (entry) {
+      const srcBits = [`Tipo: ${entry.kind}`, `${entry.sourcePath}#L${entry.line}`];
+      if (entry.owner) { srcBits.push(`Owner: ${entry.owner}`); }
+      cardLines.push(`[Inbox] ${clipPreview(entry.text, 84)}`);
+      cardLines.push(srcBits.join(' · '));
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+      metaLines.push(`entryKey: ${entry.key}`);
+      metaLines.push(`sourcePath: ${entry.sourcePath}#L${entry.line}`);
+    } else {
+      cardLines.push(`[Inbox] ${clipPreview(piece.title || piece.shortLabel, 84)}`);
+      if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+      if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+      if (piece.entryKey) { metaLines.push(`entryKey: ${piece.entryKey}`); }
+    }
+  } else {
+    const label = piece.kind === 'validation' ? 'Validation' : 'Backlog Summary';
+    cardLines.push(`[${label}] ${clipPreview(piece.title || piece.shortLabel, 84)}`);
+    if (projectName) { cardLines.push(`Progetto: ${projectName}`); }
+    if (userComment) { cardLines.push(`Nota utente: "${userComment}"`); }
+    if (piece.customMarkdown) { cardLines.push(clipPreview(piece.customMarkdown, 240)); }
+  }
+
+  return [
+    ...cardLines,
+    '',
+    '',
+    '---',
+    'AGENT CONTEXT DATA (Open Items Tracker):',
+    ...metaLines,
+    '',
+    fullMarkdown,
+    '',
+    'Use Open Items Tracker MCP tools (get_item, update_item, create_item, archive_item, create_decision, update_decision, supersede_decision, import_inbox_item, validate_backlog) when inspecting or mutating this entry.',
+  ].join('\n');
 }
 
 export function resolvePieceMarkdown(
@@ -284,12 +490,31 @@ export class StagedContextStore {
     const bundleKey = StagedContextStore.computeBundleKey(options.conversationId, owningRoot);
     const now = new Date().toISOString();
 
-    const toResolved = (p: StagedPieceInput): StagedEntry => ({
-      ...p,
-      comment: p.comment?.trim() || undefined,
-      resolvedMarkdown: resolvePieceMarkdown(options.session, options.workspaceInputs, backlogPath, p),
-      stagedAt: now,
-    });
+    const toResolved = (p: StagedPieceInput): StagedEntry => {
+      const normalizedPiece: StagedPieceInput = {
+        ...p,
+        comment: p.comment?.trim() || undefined,
+      };
+      const resolvedMarkdown = resolvePieceMarkdown(
+        options.session,
+        options.workspaceInputs,
+        backlogPath,
+        normalizedPiece
+      );
+      const modelContextText = formatPieceForModelContext(
+        options.session,
+        options.workspaceInputs,
+        backlogPath,
+        normalizedPiece,
+        resolvedMarkdown
+      );
+      return {
+        ...normalizedPiece,
+        resolvedMarkdown,
+        modelContextText,
+        stagedAt: now,
+      };
+    };
 
     const data = this.readFile();
     const existing = data.bundles[bundleKey];
@@ -454,17 +679,122 @@ export class StagedContextStore {
     };
   }
 
+  /**
+   * Called by workspace-hook.mjs on PreInvocation when using native MCP App updateModelContext().
+   * Clears non-pinned staged bundles after the user's message has been submitted without
+   * generating a duplicate systemMessage injection.
+   */
+  public consumeTurnForMcpApp(input: {
+    conversationId?: string;
+    workspacePaths?: readonly string[];
+  }): { attachedLabels: string[]; workspaceRoot?: string; consumed: boolean } | null {
+    if (!fs.existsSync(this.filePath)) {
+      return null;
+    }
+    const data = this.readFile();
+    const entriesList = Object.entries(data.bundles);
+    if (entriesList.length === 0) {
+      return null;
+    }
+
+    let matchedKey: string | undefined;
+    if (input.conversationId && data.bundles[`conv:${input.conversationId}`]) {
+      matchedKey = `conv:${input.conversationId}`;
+    } else if (input.workspacePaths && input.workspacePaths.length > 0) {
+      const normInputs = input.workspacePaths
+        .map(p => fileUriToFsPath(p) ?? p)
+        .filter(Boolean)
+        .map(p => normalizeFsPathKey(p));
+      const candidates = entriesList
+        .filter(([, b]) => b.workspaceRoot && normInputs.includes(normalizeFsPathKey(b.workspaceRoot)))
+        .sort(([, a], [, b]) => b.updatedAt.localeCompare(a.updatedAt));
+      if (candidates.length > 0) {
+        matchedKey = candidates[0][0];
+      }
+    }
+
+    // Fallback when user staged an item from another project via the workspace dropdown
+    if (!matchedKey) {
+      const recent = entriesList
+        .filter(([, b]) => b.entries.length > 0 || b.draftEntries.length > 0)
+        .sort(([, a], [, b]) => b.updatedAt.localeCompare(a.updatedAt));
+      if (recent.length > 0) {
+        matchedKey = recent[0][0];
+      }
+    }
+
+    if (!matchedKey) {
+      return null;
+    }
+
+    const bundle = data.bundles[matchedKey];
+    const effective = [...bundle.entries, ...bundle.draftEntries.filter(d => !bundle.entries.some(e => e.key === d.key))];
+    if (effective.length === 0) {
+      delete data.bundles[matchedKey];
+      this.writeFile(data);
+      return null;
+    }
+
+    const attachedLabels = effective.map(e => e.shortLabel);
+    const workspaceRoot = bundle.workspaceRoot;
+    if (bundle.pinned) {
+      return { attachedLabels, workspaceRoot, consumed: false };
+    }
+
+    delete data.bundles[matchedKey];
+    this.writeFile(data);
+    return { attachedLabels, workspaceRoot, consumed: true };
+  }
+
+  /**
+   * Tracks the active user turn per conversation so PreInvocation hooks only act once per
+   * new user message and NEVER clear @ pills or yank the workspace during mid-turn tool loops.
+   */
+  public recordAndCheckNewTurn(input: {
+    conversationId?: string;
+    initialNumSteps?: number;
+    invocationNum?: number;
+    lastUserInput?: string;
+  }): boolean {
+    const convKey = input.conversationId?.trim() || '__default__';
+    const turnSig = `${input.initialNumSteps ?? ''}|${input.lastUserInput ?? ''}`;
+    const data = this.readFile();
+    const lastTurns: Record<string, string> = { ...(data.lastTurns ?? {}) };
+    const prevSig = lastTurns[convKey];
+
+    if (prevSig === turnSig) {
+      return false;
+    }
+
+    lastTurns[convKey] = turnSig;
+    const keys = Object.keys(lastTurns);
+    if (keys.length > 50) {
+      for (const oldKey of keys.slice(0, keys.length - 50)) {
+        delete lastTurns[oldKey];
+      }
+    }
+    data.lastTurns = lastTurns;
+    this.writeFile(data);
+
+    // If bootstrapping mid-turn on an already-running conversation, record without clearing
+    if (prevSig === undefined && typeof input.invocationNum === 'number' && input.invocationNum > 1) {
+      return false;
+    }
+    return true;
+  }
+
   private readFile(): PersistedStagedContextFile {
     try {
       if (!fs.existsSync(this.filePath)) {
-        return { bundles: {} };
+        return { bundles: {}, lastTurns: {} };
       }
       const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<PersistedStagedContextFile>;
       return {
         bundles: parsed.bundles && typeof parsed.bundles === 'object' ? { ...parsed.bundles } : {},
+        lastTurns: parsed.lastTurns && typeof parsed.lastTurns === 'object' ? { ...parsed.lastTurns } : {},
       };
     } catch {
-      return { bundles: {} };
+      return { bundles: {}, lastTurns: {} };
     }
   }
 

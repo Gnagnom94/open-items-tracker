@@ -1607,7 +1607,7 @@ export function createTrackerMcpTools(session: TrackerSession): McpToolDefinitio
           stagedBundle,
           latestSeq: session.activityBus.latestSeq,
           epoch: session.activityBus.epoch,
-          recentEvents: session.activityBus.getRecentEvents(15),
+          recentEvents: session.activityBus.getRecentEvents(40),
         };
         return {
           content: [{ type: 'text', text: 'ok' }],

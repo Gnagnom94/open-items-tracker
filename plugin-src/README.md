@@ -4,16 +4,16 @@ Interactive backlog, Architecture Decision Record (ADR) register, and call/diary
 
 ## Included Components
 
-1. **Interactive Side Pane (`Open Items`, Sidecar + MCP App)**:
-   - Open from `+ -> Extensions -> Open Items` in the right-hand Side Pane, via `[Open Items](sidecar://open-items-tracker/panel/)`, or by asking the agent to call `open_tracker_panel`.
-   - Automatically discovers workspaces with `docs/open-items.md`, `docs/releases/open-items.md`, or `open-items.md` and provides an in-header workspace switcher.
-   - **Macro, Micro & Element `@` Context + Comments (Implementation Plan style)**:
-     - Click `@` on **Modules (`##`)**, **Sub-sections (`###`)**, **Items**, **Decisions (`ADR-NNNN`)**, **ADR internal sections** (`Contesto`, `Decisione`, `Conseguenze`, `Note`, or custom `<h3>`), and **Inbox rows**.
-     - Add an optional review comment per selection and click **`+ Aggiungi al contesto`** (or press `Enter`). Selections and comments stay queued passively (`Pronti per la chat`) without triggering premature agent execution, and are injected automatically when you submit your next prompt in chat (with optional `Pin` for multi-turn context).
-   - **Real-Time Agent Feedback (`<10ms`)**: Live activity bar, `Follow` auto-tab/scroll mode, and pulse badges on touched or rejected items, ADRs, and Inbox rows as the agent works.
+1. **Unified MCP App UI (`Open Items`, SEP-1865)**:
+   - **Right Side Pane (`aux_pane`)**: Open from `+ -> Open Items` or by asking the agent to call `open_tracker_panel`. Syncs automatically with the active chat workspace, inherits your Antigravity primary theme color, and supports one-click `@` context pills.
+   - **Left Sidebar (`global`)**: Full-page multi-project dashboard for browsing and editing backlogs, ADRs, and Inbox items across workspaces.
+   - **One-Click `@` Native Context Pills + Optional Comments**:
+     - Click `@` on **Items**, **Modules (`##`)**, **Sub-sections (`###`)**, **Decisions (`ADR-NNNN`)**, **ADR sections**, or **Inbox rows** to attach a native context pill directly to your next chat message (`updateModelContext`) with typed `oit://` resources and resolved Markdown.
+     - Click any chip in the tray to attach an optional review note, or toggle `Pin` to keep the context across multiple turns.
+   - **Workspace-Scoped Live Agent Feedback (`<10ms`)**: Live activity banner during active tool runs, `Follow` auto-tab/scroll mode, pulse badges on touched items, and on-demand `Log` drawer filtered to the active workspace.
 
-2. **Lifecycle Hook (`hooks.json` -> `PreInvocation`)**:
-   - `hooks/inject-context.mjs` attaches queued `@` pieces and comments (`<open_items_selected_context>`) to your next chat turn and clears the Side Pane queue via `activity.jsonl`.
+2. **Lifecycle Hook (`hooks.json` -> `SessionStart` & `PreInvocation`)**:
+   - `hooks/workspace-hook.mjs` keeps `state.json` synced to the active conversation workspace and clears non-pinned `@` selections after a chat turn is submitted without duplicating prompt injections.
 
 3. **Granular Fail-Fast MCP Tools (`open-items-tracker`)**:
    - **Panel, Context & Validation**: `open_tracker_panel`, `get_selected_context`, `get_backlog_status`, `validate_backlog`.

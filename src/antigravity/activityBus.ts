@@ -24,6 +24,7 @@ export class ActivityBus {
   private seqCounter = 0;
   private changeEpoch = 0;
   private writerPath?: string;
+  private writerByteOffset = 0;
 
   constructor(private readonly maxHistory = 60) {
     this.emitter.setMaxListeners(50);
@@ -37,26 +38,103 @@ export class ActivityBus {
     return this.changeEpoch;
   }
 
-  public attachWriter(jsonlPath: string): void {
+  public attachWriter(jsonlPath: string, options?: { watchExternal?: boolean }): () => void {
     this.writerPath = jsonlPath;
+    this.writerByteOffset = 0;
     try {
       fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
       if (fs.existsSync(jsonlPath)) {
+        const stat = fs.statSync(jsonlPath);
+        this.writerByteOffset = stat.size;
         const raw = fs.readFileSync(jsonlPath, 'utf8');
         const lines = raw.split(/\r?\n/).filter(Boolean).slice(-this.maxHistory);
         for (const line of lines) {
           try {
             const parsed = JSON.parse(line) as AgentActivityEvent;
-            if (typeof parsed.seq === 'number' && parsed.seq > this.seqCounter) {
-              this.seqCounter = parsed.seq;
+            if (typeof parsed.seq === 'number') {
+              if (parsed.seq > this.seqCounter) {
+                this.seqCounter = parsed.seq;
+              }
+              if (!this.events.some(e => e.seq === parsed.seq && e.timestamp === parsed.timestamp)) {
+                this.events.push(parsed);
+              }
             }
           } catch {
             // Skip malformed historical line
           }
         }
+        if (this.events.length > this.maxHistory) {
+          this.events.splice(0, this.events.length - this.maxHistory);
+        }
       }
     } catch {
       // Ignore file init errors; in-memory bus continues working
+    }
+
+    if (!options?.watchExternal) {
+      return () => {};
+    }
+
+    let partial = '';
+    const drainExternal = (): void => {
+      try {
+        if (!fs.existsSync(jsonlPath)) {
+          this.writerByteOffset = 0;
+          partial = '';
+          return;
+        }
+        const stat = fs.statSync(jsonlPath);
+        if (stat.size < this.writerByteOffset) {
+          this.writerByteOffset = 0;
+          partial = '';
+        }
+        if (stat.size === this.writerByteOffset) {
+          return;
+        }
+        const fd = fs.openSync(jsonlPath, 'r');
+        try {
+          const length = stat.size - this.writerByteOffset;
+          const buf = Buffer.alloc(length);
+          fs.readSync(fd, buf, 0, length, this.writerByteOffset);
+          this.writerByteOffset = stat.size;
+          const chunk = partial + buf.toString('utf8');
+          const lines = chunk.split(/\r?\n/);
+          partial = lines.pop() ?? '';
+          for (const line of lines) {
+            if (!line.trim()) {
+              continue;
+            }
+            try {
+              const ev = JSON.parse(line) as AgentActivityEvent;
+              this.ingestExternalEvent(ev);
+            } catch {
+              // Ignore malformed line
+            }
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch {
+        // Ignore transient read race
+      }
+    };
+
+    try {
+      const targetName = path.basename(jsonlPath).toLowerCase();
+      const watcher = fs.watch(path.dirname(jsonlPath), (_event, filename) => {
+        if (!filename || filename.toLowerCase() === targetName) {
+          drainExternal();
+        }
+      });
+      return () => {
+        try {
+          watcher.close();
+        } catch {
+          // Ignore close errors
+        }
+      };
+    } catch {
+      return () => {};
     }
   }
 
@@ -172,6 +250,7 @@ export class ActivityBus {
         } else {
           fs.appendFileSync(this.writerPath, JSON.stringify(event) + '\n', 'utf8');
         }
+        this.writerByteOffset = fs.statSync(this.writerPath).size;
       } catch {
         // Ignore disk write errors
       }

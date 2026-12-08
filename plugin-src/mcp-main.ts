@@ -38,7 +38,7 @@ function loadAppHtml(): string {
 const dataDir = parseDataDirArg(process.argv.slice(2));
 const stateStore = new PluginStateStore(path.join(dataDir, 'state.json'));
 const session = new TrackerSession(stateStore);
-session.activityBus.attachWriter(path.join(dataDir, 'activity.jsonl'));
+session.activityBus.attachWriter(path.join(dataDir, 'activity.jsonl'), { watchExternal: true });
 const tools = createTrackerMcpTools(session);
 
 const server = new McpStdioServer({

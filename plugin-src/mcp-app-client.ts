@@ -1,6 +1,6 @@
-// Unified MCP App client entrypoint for Open Items Tracker in Antigravity App.
-// Pairs ContextTrayController (+ Aggiungi al contesto + comments) with app_stage_context
-// and native app.updateModelContext(), never triggering premature agent turns.
+// Unified MCP App client entrypoint for Open Items Tracker in Google Antigravity.
+// Serves both the right Side Pane (aux_pane, with 1-click native @ context pills and auto workspace sync)
+// and the left Sidebar full-page dashboard (global, clean multi-project view without chat-only controls).
 
 import {
   App,
@@ -9,14 +9,14 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
 import type { ValidationReport } from '../src/antigravity/skillRulesValidator';
-import type { StagedBundle, StagedPieceInput } from '../src/antigravity/stagedContextStore';
+import type { StagedBundle, StagedEntry, StagedPieceInput } from '../src/antigravity/stagedContextStore';
 import type {
   AgentActivityEvent,
   SnapshotInitData,
   UiFocus,
   WorkspaceChoice,
 } from '../src/shared/types';
-import { ContextTrayController } from './contextTrayController';
+import { ContextTrayController, kindBadgeLabel } from './contextTrayController';
 
 declare const __PLUGIN_VERSION__: string;
 
@@ -43,6 +43,10 @@ const toggleAuxPaneResultSchema = z.object({
   isError: z.boolean().optional(),
 }).passthrough();
 
+const INTERNAL_HOOK_TOOLS = new Set(['workspace_synced', 'turn_started', 'context_attached']);
+const BANNER_AUTO_HIDE_DONE_MS = 15_000;
+const BANNER_AUTO_HIDE_REJECTED_MS = 60_000;
+
 let activeWorkspaceRoot: string | undefined;
 let activeBacklogPath: string | undefined;
 let currentEtag: string | undefined;
@@ -53,15 +57,18 @@ let availableWorkspaces: WorkspaceChoice[] = [];
 let candidates: Array<{ path: string; label: string }> = [];
 let webviewViewState: Record<string, unknown> = {};
 
+let canAttachChatContext = false;
+let surfaceKind: 'aux' | 'global' = 'global';
 let followAgent = true;
 let historyEvents: AgentActivityEvent[] = [];
 let historyOpen = false;
-let latestBannerEvent: AgentActivityEvent | null = null;
+let bannerAutoHideTimer: ReturnType<typeof setTimeout> | null = null;
 
 let connected = false;
 let initialLoaded = false;
 let pendingLaunchFocus: UiFocus | undefined;
 let deferredPayload: ServerSnapshotPayload | null = null;
+let persistSeq = 0;
 
 function escHtml(value: string): string {
   return String(value || '')
@@ -69,6 +76,10 @@ function escHtml(value: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function normWsKey(root: string | undefined): string {
+  return (root || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
 function showToast(text: string, isError = false): void {
@@ -100,24 +111,14 @@ function isUserEditingInline(): boolean {
   );
 }
 
-function buildResourceUriForPiece(p: StagedPieceInput): string | undefined {
-  const ws = encodeURIComponent(activeWorkspaceRoot || '');
-  switch (p.kind) {
-    case 'item':
-      return `oit://item?workspace=${ws}&id=${encodeURIComponent(p.itemId || '')}&raw=${encodeURIComponent(p.rawLine || '')}`;
-    case 'module':
-      return `oit://module?workspace=${ws}&title=${encodeURIComponent(p.moduleTitle || '')}&raw=${encodeURIComponent(p.rawLine || '')}`;
-    case 'subsection':
-      return `oit://subsection?workspace=${ws}&module=${encodeURIComponent(p.moduleTitle || '')}&title=${encodeURIComponent(p.subSectionTitle || '')}&raw=${encodeURIComponent(p.rawLine || '')}`;
-    case 'decision':
-      return `oit://decision?workspace=${ws}&id=${encodeURIComponent(p.decisionId || '')}`;
-    case 'decision-section':
-      return `oit://decision-section?workspace=${ws}&id=${encodeURIComponent(p.decisionId || '')}&section=${encodeURIComponent(p.sectionKey || p.sectionHeading || '')}`;
-    case 'inbox':
-      return `oit://inbox?workspace=${ws}&key=${encodeURIComponent(p.entryKey || '')}`;
-    default:
-      return undefined;
-  }
+function formatPillHeader(p: StagedPieceInput): string {
+  const badge = kindBadgeLabel(p.kind);
+  const label = (p.title || p.shortLabel || '').trim();
+  const noteSuffix = p.comment && p.comment.trim()
+    ? ` · "${p.comment.trim()}"`
+    : '';
+  const full = `[${badge}] ${label}${noteSuffix}`;
+  return full.length > 96 ? full.slice(0, 95).trimEnd() + '…' : full;
 }
 
 const app = new App(
@@ -128,8 +129,11 @@ const app = new App(
   {}
 );
 
-async function syncNativeModelContext(pieces: StagedPieceInput[]): Promise<void> {
-  if (!connected || !app.getHostCapabilities()?.updateModelContext) {
+async function syncNativeModelContext(
+  pieces: StagedPieceInput[],
+  resolvedEntries?: readonly StagedEntry[]
+): Promise<void> {
+  if (!connected || !canAttachChatContext) {
     return;
   }
   if (pieces.length === 0) {
@@ -140,35 +144,85 @@ async function syncNativeModelContext(pieces: StagedPieceInput[]): Promise<void>
     }
     return;
   }
-  const lines = [
-    `Open Items context (workspace: \`${activeWorkspaceRoot || ''}\`, backlog: \`${activeBacklogPath || ''}\`):`,
-    ...pieces.map(p => `- **${p.shortLabel}** (${p.kind})${p.comment ? ` - Comment: "${p.comment}"` : ''}`),
-  ];
-  const summaryBlock = { type: 'text' as const, text: lines.join('\n') };
-  const linkBlocks = pieces
-    .map(p => {
-      const uri = buildResourceUriForPiece(p);
-      return uri
-        ? {
-            type: 'resource_link' as const,
-            uri,
-            name: p.shortLabel,
-            description: p.comment || `${p.kind} context`,
-            mimeType: 'application/json',
-          }
-        : null;
-    })
-    .filter((b): b is NonNullable<typeof b> => b !== null);
 
-  try {
-    await app.updateModelContext({ content: [summaryBlock, ...linkBlocks] });
-  } catch {
-    try {
-      await app.updateModelContext({ content: [summaryBlock] });
-    } catch {
-      // Ignore
+  const resolvedMap = new Map<string, StagedEntry>();
+  if (resolvedEntries) {
+    for (const entry of resolvedEntries) {
+      resolvedMap.set(entry.key, entry);
     }
   }
+
+  // Send exactly one text block per selected entity so Antigravity renders 1 clean pill per @ click.
+  // The top lines form a clean plain-text hover preview card; full machine data sits below the divider.
+  const contentBlocks = pieces.map((p) => {
+    const resolved = resolvedMap.get(p.key);
+    if (resolved?.modelContextText) {
+      return { type: 'text' as const, text: resolved.modelContextText };
+    }
+    const header = formatPillHeader(p);
+    const projectName = activeWorkspaceRoot ? activeWorkspaceRoot.split(/[\\/]/).filter(Boolean).pop() || '' : '';
+    const body = resolved?.resolvedMarkdown
+      || `- [${kindBadgeLabel(p.kind)}] ${p.title || p.shortLabel}${p.comment ? ` ("${p.comment}")` : ''}`;
+    const lines = [
+      header,
+      ...(p.detail ? [p.detail] : []),
+      ...(projectName ? [`Progetto: ${projectName}`] : []),
+      ...(p.comment ? [`Nota utente: "${p.comment}"`] : []),
+      '',
+      '',
+      '---',
+      'AGENT CONTEXT DATA (Open Items Tracker):',
+      `workspaceRoot: ${activeWorkspaceRoot || ''}`,
+      `backlogPath: ${activeBacklogPath || ''}`,
+      `kind: ${p.kind}`,
+      '',
+      body,
+    ];
+    return { type: 'text' as const, text: lines.join('\n') };
+  });
+
+  try {
+    await app.updateModelContext({ content: contentBlocks });
+  } catch (err) {
+    showToast(
+      `Impossibile aggiornare la pill in chat: ${err instanceof Error ? err.message : String(err)}`,
+      true
+    );
+  }
+}
+
+async function persistAndSyncContext(state: {
+  pinned: boolean;
+  entries: StagedPieceInput[];
+  draftEntries: StagedPieceInput[];
+}): Promise<void> {
+  if (!connected || !canAttachChatContext) {
+    return;
+  }
+  const token = ++persistSeq;
+  let resolvedEntries: StagedEntry[] | undefined;
+
+  try {
+    const res = await app.callServerTool({
+      name: 'app_stage_context',
+      arguments: {
+        workspaceRoot: activeWorkspaceRoot,
+        backlogPath: activeBacklogPath,
+        pinned: state.pinned,
+        entries: state.entries,
+        draftEntries: [],
+      },
+    });
+    const sc = (res.structuredContent ?? {}) as { stagedBundle?: StagedBundle };
+    resolvedEntries = sc.stagedBundle?.entries;
+  } catch {
+    // Fallback to client-side formatting if staging RPC fails transiently
+  }
+
+  if (token !== persistSeq) {
+    return;
+  }
+  await syncNativeModelContext(state.entries, resolvedEntries);
 }
 
 const trayController = new ContextTrayController({
@@ -182,22 +236,7 @@ const trayController = new ContextTrayController({
     }
   },
   onPersist: (state) => {
-    if (!connected) {
-      return;
-    }
-    void app.callServerTool({
-      name: 'app_stage_context',
-      arguments: {
-        workspaceRoot: activeWorkspaceRoot,
-        backlogPath: activeBacklogPath,
-        pinned: state.pinned,
-        entries: state.entries,
-        draftEntries: state.draftEntries,
-      },
-    }).catch(() => {
-      // Ignore
-    });
-    void syncNativeModelContext(trayController.getAllEffectivePieces());
+    void persistAndSyncContext(state);
   },
   showToast,
 });
@@ -278,7 +317,7 @@ app.ontoolresult = (result) => {
   void refreshSnapshot(focus);
 };
 
-// ── Live Agent Activity Bar ──────────────────────────────────────────────────
+// ── Workspace-Scoped Live Agent Activity Bar ─────────────────────────────────
 
 function formatTimeShort(ts: string): string {
   const d = new Date(ts);
@@ -291,21 +330,105 @@ function formatTimeShort(ts: string): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+function getWorkspaceActivityEvents(): AgentActivityEvent[] {
+  const activeKey = normWsKey(activeWorkspaceRoot);
+  return historyEvents.filter((ev) => {
+    if (INTERNAL_HOOK_TOOLS.has(ev.tool)) {
+      return false;
+    }
+    if (!activeKey || !ev.workspaceRoot) {
+      return true;
+    }
+    return normWsKey(ev.workspaceRoot) === activeKey;
+  });
+}
+
+function isEventFresh(ev: AgentActivityEvent): boolean {
+  if (ev.phase === 'start') {
+    return true;
+  }
+  const tsMs = Date.parse(ev.timestamp);
+  if (Number.isNaN(tsMs)) {
+    return false;
+  }
+  const ageMs = Date.now() - tsMs;
+  const maxAge = ev.phase === 'rejected' ? BANNER_AUTO_HIDE_REJECTED_MS : BANNER_AUTO_HIDE_DONE_MS;
+  return ageMs >= -5_000 && ageMs < maxAge;
+}
+
+function scheduleBannerAutoHide(ev: AgentActivityEvent | undefined): void {
+  if (bannerAutoHideTimer) {
+    clearTimeout(bannerAutoHideTimer);
+    bannerAutoHideTimer = null;
+  }
+  if (!ev || ev.phase === 'start' || historyOpen) {
+    return;
+  }
+  const tsMs = Date.parse(ev.timestamp);
+  if (Number.isNaN(tsMs)) {
+    return;
+  }
+  const maxAge = ev.phase === 'rejected' ? BANNER_AUTO_HIDE_REJECTED_MS : BANNER_AUTO_HIDE_DONE_MS;
+  const remaining = maxAge - (Date.now() - tsMs);
+  if (remaining > 0) {
+    bannerAutoHideTimer = setTimeout(() => {
+      bannerAutoHideTimer = null;
+      renderActivityBar();
+    }, remaining + 50);
+  }
+}
+
+function syncHeaderLogButton(workspaceEventsCount: number): void {
+  const actions = document.querySelector('.header-actions');
+  if (!actions) {
+    return;
+  }
+  let btn = document.getElementById('oitHeaderLogBtn');
+  if (workspaceEventsCount === 0) {
+    btn?.remove();
+    return;
+  }
+  if (!btn) {
+    btn = document.createElement('button');
+    btn.id = 'oitHeaderLogBtn';
+    btn.className = 'btn-secondary oit-header-log-btn';
+    btn.title = 'Mostra o nascondi il log attività agente di questo workspace';
+    btn.addEventListener('click', () => {
+      historyOpen = !historyOpen;
+      renderActivityBar();
+    });
+    actions.appendChild(btn);
+  }
+  btn.textContent = `Log (${workspaceEventsCount})`;
+  btn.classList.toggle('is-active', historyOpen);
+}
+
 function renderActivityBar(): void {
   const { activityBar } = ensureChromeElements();
-  if (!latestBannerEvent && historyEvents.length === 0) {
+  const wsEvents = getWorkspaceActivityEvents();
+  syncHeaderLogButton(wsEvents.length);
+
+  if (wsEvents.length === 0) {
     activityBar.hidden = true;
     return;
   }
-  activityBar.hidden = false;
-  const ev = latestBannerEvent || historyEvents[historyEvents.length - 1];
-  const dotCls = `oit-activity-dot phase-${ev.phase}`;
-  const sumCls = `oit-activity-summary${ev.phase === 'rejected' ? ' is-rejected' : ''}`;
 
-  const rowsHtml = historyEvents
+  const latest = wsEvents[wsEvents.length - 1];
+  const shouldShow = historyOpen || isEventFresh(latest);
+  if (!shouldShow) {
+    activityBar.hidden = true;
+    return;
+  }
+
+  scheduleBannerAutoHide(latest);
+  activityBar.hidden = false;
+  const dotCls = `oit-activity-dot phase-${latest.phase}`;
+  const sumCls = `oit-activity-summary${latest.phase === 'rejected' ? ' is-rejected' : ''}`;
+
+  const rowsHtml = wsEvents
     .slice()
     .reverse()
-    .slice(0, 12)
+    .slice(0, 15)
     .map((h) =>
       `<div class="oit-activity-row phase-${escHtml(h.phase)}">` +
       `<span class="oit-activity-time">${escHtml(formatTimeShort(h.timestamp))}</span>` +
@@ -318,10 +441,10 @@ function renderActivityBar(): void {
   activityBar.innerHTML =
     '<div class="oit-activity-main">' +
     `<span class="${dotCls}"></span>` +
-    `<span class="oit-activity-domain">${escHtml(ev.domain)}</span>` +
-    `<span class="${sumCls}" title="${escHtml(ev.summary)}">${escHtml(ev.summary)}</span>` +
+    `<span class="oit-activity-domain">${escHtml(latest.domain)}</span>` +
+    `<span class="${sumCls}" title="${escHtml(latest.summary)}">${escHtml(latest.summary)}</span>` +
     `<button class="oit-pill-btn${followAgent ? ' is-active' : ''}" data-act-bar="follow" title="Auto-switch tab and scroll to items touched by the agent">Follow</button>` +
-    `<button class="oit-pill-btn${historyOpen ? ' is-active' : ''}" data-act-bar="history">Log (${historyEvents.length})</button>` +
+    `<button class="oit-pill-btn${historyOpen ? ' is-active' : ''}" data-act-bar="history">Log (${wsEvents.length})</button>` +
     '</div>' +
     `<div class="oit-activity-drawer"${historyOpen ? '' : ' hidden'}>${rowsHtml}</div>`;
 
@@ -344,27 +467,39 @@ function renderActivityBar(): void {
   }
 }
 
-function recordIncomingEvents(events: AgentActivityEvent[] | undefined): boolean {
+function recordIncomingEvents(events: AgentActivityEvent[] | undefined): {
+  turnStarted: boolean;
+  syncedWorkspaceRoot?: string;
+} {
+  let turnStarted = false;
+  let syncedWorkspaceRoot: string | undefined;
   if (!events || events.length === 0) {
-    return false;
+    return { turnStarted, syncedWorkspaceRoot };
   }
-  let sawContextAttached = false;
-  const seenSeqs = new Set(historyEvents.map((e) => e.seq));
+
+  const seenKeys = new Set(historyEvents.map((e) => `${e.seq}:${e.timestamp}`));
   for (const ev of events) {
-    if (!seenSeqs.has(ev.seq)) {
+    if (ev.tool === 'turn_started' || ev.tool === 'context_attached') {
+      turnStarted = true;
+      continue;
+    }
+    if (ev.tool === 'workspace_synced') {
+      if (ev.workspaceRoot) {
+        syncedWorkspaceRoot = ev.workspaceRoot;
+      }
+      continue;
+    }
+    const key = `${ev.seq}:${ev.timestamp}`;
+    if (!seenKeys.has(key)) {
       historyEvents.push(ev);
-      seenSeqs.add(ev.seq);
+      seenKeys.add(key);
     }
-    if (ev.tool === 'context_attached') {
-      sawContextAttached = true;
-    }
-    latestBannerEvent = ev;
   }
-  if (historyEvents.length > 30) {
-    historyEvents = historyEvents.slice(historyEvents.length - 30);
+  if (historyEvents.length > 60) {
+    historyEvents = historyEvents.slice(historyEvents.length - 60);
   }
   renderActivityBar();
-  return sawContextAttached;
+  return { turnStarted, syncedWorkspaceRoot };
 }
 
 // ── Snapshot Rendering ───────────────────────────────────────────────────────
@@ -442,6 +577,22 @@ function renderEmptyWorkspaceState(): void {
   });
 }
 
+function handlePostTurnCleanup(): void {
+  if (!canAttachChatContext || trayController.isPinned()) {
+    return;
+  }
+  if (trayController.getAllSelectedKeys().length === 0) {
+    return;
+  }
+  trayController.clearAll(false);
+  // Delay clearing the native host context briefly so the just-submitted turn keeps its pill intact
+  setTimeout(() => {
+    if (!trayController.isPinned() && trayController.getAllSelectedKeys().length === 0) {
+      void syncNativeModelContext([]);
+    }
+  }, 180);
+}
+
 function applyServerPayload(payload: ServerSnapshotPayload, allowFocus = true): void {
   if (typeof payload.latestSeq === 'number') {
     latestSeq = Math.max(latestSeq, payload.latestSeq);
@@ -449,6 +600,8 @@ function applyServerPayload(payload: ServerSnapshotPayload, allowFocus = true): 
   if (typeof payload.epoch === 'number') {
     latestEpoch = payload.epoch;
   }
+
+  const prevWsKey = normWsKey(activeWorkspaceRoot);
   if (payload.owningRoot) {
     activeWorkspaceRoot = payload.owningRoot;
   }
@@ -464,10 +617,30 @@ function applyServerPayload(payload: ServerSnapshotPayload, allowFocus = true): 
   if (payload.recentEvents && historyEvents.length === 0) {
     recordIncomingEvents(payload.recentEvents);
   }
-  const sawContextAttached = recordIncomingEvents(payload.events);
-  trayController.syncFromServerBundle(payload.stagedBundle, sawContextAttached);
-  if (sawContextAttached) {
-    void syncNativeModelContext(trayController.getAllEffectivePieces());
+  const incoming = recordIncomingEvents(payload.events);
+
+  if (incoming.turnStarted) {
+    handlePostTurnCleanup();
+  }
+
+  // Auto-follow active chat workspace in the right Side Pane (aux), never yanking the global full-page view
+  if (
+    surfaceKind === 'aux' &&
+    incoming.syncedWorkspaceRoot &&
+    normWsKey(incoming.syncedWorkspaceRoot) !== normWsKey(activeWorkspaceRoot)
+  ) {
+    activeWorkspaceRoot = incoming.syncedWorkspaceRoot;
+    activeBacklogPath = undefined;
+    currentEtag = undefined;
+    if (!trayController.isPinned()) {
+      trayController.clearAll(true);
+    }
+    void refreshSnapshot();
+    return;
+  }
+
+  if (prevWsKey !== normWsKey(activeWorkspaceRoot)) {
+    renderActivityBar();
   }
 
   if (payload.unchanged && currentSnapshot) {
@@ -484,12 +657,15 @@ function applyServerPayload(payload: ServerSnapshotPayload, allowFocus = true): 
   if (!payload.hasFile || !payload.snapshot) {
     currentSnapshot = null;
     renderEmptyWorkspaceState();
+    renderActivityBar();
     return;
   }
 
   const nextSnap: SnapshotInitData = {
     ...payload.snapshot,
     hostKind: 'antigravity',
+    surfaceKind,
+    chatContextEnabled: canAttachChatContext,
     workspaces: availableWorkspaces,
     activeWorkspaceRoot,
     selectedContextKeys: trayController.getAllSelectedKeys(),
@@ -501,6 +677,7 @@ function applyServerPayload(payload: ServerSnapshotPayload, allowFocus = true): 
   if (render) {
     render(nextSnap);
   }
+  renderActivityBar();
   trayController.render();
 }
 
@@ -557,6 +734,7 @@ async function dispatchUiAction(msg: Record<string, unknown>): Promise<void> {
       return;
     }
     if (msg.command === 'selectWorkspace') {
+      activeBacklogPath = undefined;
       trayController.clearAll(true);
     }
     applyServerPayload(payload, true);
@@ -598,10 +776,10 @@ async function openTargetInHost(rawTarget: string): Promise<void> {
       toggleAuxPaneResultSchema
     );
     if (paneRes.isError) {
-      showToast('Side pane file viewer is unavailable in this view', true);
+      showToast('Apertura file laterale non disponibile nella vista globale', true);
     }
   } catch {
-    showToast('Unable to open file in host pane', true);
+    showToast('Impossibile aprire il file nel pannello host', true);
   }
 }
 
@@ -627,8 +805,8 @@ async function runValidationCheck(): Promise<void> {
       throw new Error('Unexpected validation response.');
     }
 
-    const stageReportBtn = (report.errorCount > 0 || report.warningCount > 0)
-      ? '<button class="oit-pill-btn is-active" id="oitValStageBtn">+ Aggiungi report al contesto</button>'
+    const stageReportBtn = canAttachChatContext && (report.errorCount > 0 || report.warningCount > 0)
+      ? '<button class="oit-pill-btn is-active" id="oitValStageBtn">+ Allega report in chat</button>'
       : '';
 
     const findingsHtml = report.findings && report.findings.length > 0
@@ -667,6 +845,7 @@ async function runValidationCheck(): Promise<void> {
         key: 'validation:report',
         kind: 'validation',
         shortLabel: `Check (${report.errorCount}E/${report.warningCount}W)`,
+        title: `Validation Report (${report.errorCount}E/${report.warningCount}W)`,
         customMarkdown: `${summaryText}\n    ${mdLines.join('\n    ')}`,
       });
       validationBanner.hidden = true;
@@ -764,6 +943,9 @@ async function startLiveEventLoop(): Promise<void> {
     }
 
     if (cmd === 'sendToChat') {
+      if (!canAttachChatContext) {
+        return;
+      }
       if (msg.scope === 'item') {
         const rawLine = String(msg.rawLine || msg.text || '');
         const itemId = msg.itemId ? String(msg.itemId) : undefined;
@@ -786,6 +968,7 @@ async function startLiveEventLoop(): Promise<void> {
           key: 'summary:backlog',
           kind: 'summary',
           shortLabel: 'Backlog Summary',
+          title: 'Backlog Summary',
           customMarkdown: summaryText,
         });
         return;
@@ -836,6 +1019,12 @@ async function bootstrapMcpApp(): Promise<void> {
   try {
     await app.connect();
     connected = true;
+    const caps = app.getHostCapabilities();
+    canAttachChatContext = Boolean(caps?.updateModelContext);
+    surfaceKind = canAttachChatContext ? 'aux' : 'global';
+    document.body.dataset.surface = surfaceKind;
+    trayController.setEnabled(canAttachChatContext);
+
     applyHostThemeFromContext();
     await refreshSnapshot(pendingLaunchFocus);
     initialLoaded = true;

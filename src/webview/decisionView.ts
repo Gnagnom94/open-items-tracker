@@ -94,19 +94,56 @@ function renderListRows(env: DecisionViewEnv, state: DecisionViewState): string 
 function renderList(env: DecisionViewEnv, state: DecisionViewState): string {
   const reg = env.register;
   const unknown = Object.keys(reg.unknownRefs);
-  let html = '<div class="panel-head">';
+  const counts = { accepted: 0, proposed: 0, superseded: 0, rejected: 0, issues: 0 };
+  reg.decisions.forEach(function (d) {
+    if (d.status === 'accepted' || d.status === 'proposed' || d.status === 'superseded' || d.status === 'rejected') {
+      counts[d.status]++;
+    }
+    if (d.issues.length > 0) { counts.issues++; }
+  });
+
+  let html = '<div class="tab-overview">';
+  html += '<div class="panel-head">';
   html += '<div class="panel-head-text">' + reg.decisions.length + ' decisions' +
     (reg.dirPath ? ' · <code>' + esc(reg.dirPath) + '</code>' : '') + '</div>';
-  html += '<button class="btn-secondary" data-act="new">+ New decision</button>';
+  html += '<button type="button" class="btn-secondary" data-act="new">+ New decision</button>';
   html += '</div>';
 
+  if (reg.decisions.length > 0) {
+    const kpiBtn = function (act: string, extraAttr: string, count: number, label: string, cls: string, countCls: string, active: boolean, title: string): string {
+      return '<button type="button" class="stat ' + cls + (active ? ' active' : '') + '" data-act="' + act + '"' + extraAttr +
+        ' aria-pressed="' + String(active) + '" title="' + esc(title) + '">' +
+        '<span class="stat-count' + (countCls ? ' ' + countCls : '') + '">' + count + '</span>' +
+        '<span class="stat-label">' + label + '</span>' +
+        '</button>';
+    };
+    html += '<div class="stats stats-compact" role="group" aria-label="Filter decisions by status">';
+    html += kpiBtn('quick-status', ' data-status="all"', reg.decisions.length, 'All', 'stat-total', '',
+      state.status === 'all' && !state.issuesOnly, 'Show all decisions');
+    html += kpiBtn('quick-status', ' data-status="accepted"', counts.accepted, 'Accepted', 'stat-done', 'done-color',
+      state.status === 'accepted', 'Filter accepted decisions');
+    html += kpiBtn('quick-status', ' data-status="proposed"', counts.proposed, 'Proposed', 'stat-info', 'info-color',
+      state.status === 'proposed', 'Filter proposed decisions');
+    html += kpiBtn('quick-status', ' data-status="superseded"', counts.superseded, 'Superseded', 'stat-archived', 'archived-color',
+      state.status === 'superseded', 'Filter superseded decisions');
+    if (counts.rejected > 0) {
+      html += kpiBtn('quick-status', ' data-status="rejected"', counts.rejected, 'Rejected', 'stat-rework', 'rework-color',
+        state.status === 'rejected', 'Filter rejected decisions');
+    }
+    if (counts.issues > 0) {
+      html += kpiBtn('quick-issues', '', counts.issues, 'Issues', 'stat-partial', 'partial-color',
+        state.issuesOnly, 'Toggle decisions with register issues');
+    }
+    html += '</div>';
+  }
+
   html += '<div class="decision-filters">';
-  html += '<select class="decision-filter-status" data-act="filter-status">' +
+  html += '<input type="text" class="search-input decision-filter-q" data-act="filter-q" placeholder="Search decisions…" value="' + esc(state.q) + '">';
+  html += '<select class="sort-select decision-filter-status" data-act="filter-status" aria-label="Filter decisions by status">' +
     ['all'].concat(STATUSES).map(function (s) {
       return '<option value="' + s + '"' + (state.status === s ? ' selected' : '') + '>' + (s === 'all' ? 'All statuses' : s) + '</option>';
     }).join('') + '</select>';
-  html += '<input type="text" class="search-input decision-filter-q" data-act="filter-q" placeholder="Search decisions…" value="' + esc(state.q) + '">';
-  html += '<label class="inbox-toggle"><input type="checkbox" data-act="filter-issues"' + (state.issuesOnly ? ' checked' : '') + '> with issues</label>';
+  html += '</div>';
   html += '</div>';
 
   if (unknown.length) {
@@ -322,6 +359,22 @@ export function bindDecisionsView(root: HTMLElement, env: DecisionViewEnv, state
         }
         break;
       }
+      case 'quick-status': {
+        const nextStatus = act.getAttribute('data-status') || 'all';
+        if (nextStatus === 'all') {
+          setState({ status: 'all', issuesOnly: false });
+        } else {
+          setState({ status: state.status === nextStatus ? 'all' : nextStatus });
+        }
+        syncFilterUi();
+        refreshRows();
+        break;
+      }
+      case 'quick-issues':
+        setState({ issuesOnly: !state.issuesOnly });
+        syncFilterUi();
+        refreshRows();
+        break;
       case 'open':
         setState({ openId: act.getAttribute('data-id') || undefined }); rerender(); break;
       case 'back':
@@ -412,8 +465,8 @@ export function bindDecisionsView(root: HTMLElement, env: DecisionViewEnv, state
       case 'add-supersedes':
         if (decision && target.value) { field('supersedes', decision.supersedes.concat([target.value])); }
         break;
-      case 'filter-status': setState({ status: target.value }); refreshRows(); break;
-      case 'filter-issues': setState({ issuesOnly: target.checked }); refreshRows(); break;
+      case 'filter-status': setState({ status: target.value }); syncFilterUi(); refreshRows(); break;
+      case 'filter-issues': setState({ issuesOnly: target.checked }); syncFilterUi(); refreshRows(); break;
     }
     const armed = target.closest('.supersede-body') ? root.querySelector('[data-act="supersede"][data-armed="1"]') as HTMLElement | null : null;
     if (armed) {
@@ -433,6 +486,22 @@ export function bindDecisionsView(root: HTMLElement, env: DecisionViewEnv, state
     const target = e.target as HTMLInputElement;
     if (target.getAttribute('data-act') === 'filter-q') { setState({ q: target.value }); refreshRows(); }
   });
+
+  function syncFilterUi(): void {
+    const statusSel = root.querySelector('.decision-filter-status') as HTMLSelectElement | null;
+    if (statusSel) { statusSel.value = state.status; }
+    root.querySelectorAll<HTMLElement>('[data-act="quick-status"]').forEach(function (btn) {
+      const s = btn.getAttribute('data-status') || 'all';
+      const active = s === 'all' ? (state.status === 'all' && !state.issuesOnly) : state.status === s;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    const issuesBtn = root.querySelector<HTMLElement>('[data-act="quick-issues"]');
+    if (issuesBtn) {
+      issuesBtn.classList.toggle('active', state.issuesOnly);
+      issuesBtn.setAttribute('aria-pressed', String(state.issuesOnly));
+    }
+  }
 
   function refreshRows(): void {
     const rows = root.querySelector('[data-role="rows"]');
