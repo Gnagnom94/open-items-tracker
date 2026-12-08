@@ -3,7 +3,11 @@
 // for external CSS and JS resources.
 
 import * as vscode from 'vscode';
-import type { ParsedDocument, ExtensionSettings, RenderGitState, HistoryState } from '../shared/types';
+import type {
+  ParsedDocument, ExtensionSettings, RenderGitState, HistoryState, DecisionRegister, InboxEntry, ViewExtras,
+} from '../shared/types';
+
+const EMPTY_REGISTER: DecisionRegister = { decisions: [], unknownRefs: {} };
 
 // ── Nonce generation ─────────────────────────────────────────────────────────
 
@@ -34,7 +38,10 @@ export function getHtml(
   historyState: HistoryState,
   gitState: RenderGitState,
   isFixedFile = false,
-  demoMode = false
+  demoMode = false,
+  register: DecisionRegister = EMPTY_REGISTER,
+  inbox: InboxEntry[] = [],
+  extras: ViewExtras = {}
 ): string {
   const n = nonce();
   const cssUri = getCssUri(webview, extensionUri);
@@ -54,7 +61,7 @@ export function getHtml(
   </div>`}
   <div id="app"></div>
   <script nonce="${n}">
-    window.__INIT_DATA__ = ${JSON.stringify({ data, settings, historyState, gitState, isFixedFile, demoMode })};
+    window.__INIT_DATA__ = ${JSON.stringify({ data, settings, historyState, gitState, isFixedFile, demoMode, register, inbox, ...extras })};
   </script>
   <script nonce="${n}" src="${scriptUri}"></script>
 </body>

@@ -3,6 +3,11 @@ import * as vscode from 'vscode';
 import { nonce, getHtml, getNoFileHtml, getErrorHtml } from '../webview/htmlTemplates';
 import type { ParsedDocument, ExtensionSettings, RenderGitState, HistoryState } from '../shared/types';
 
+const EMPTY_STATS: ParsedDocument['stats'] = {
+  total: 0, done: 0, open: 0, partial: 0, future: 0, rework: 0, archived: 0,
+  counted: 0, completed: 0, pct: 0, evidence: { Impl: 0, Proto: 0, Spec: 0, TBD: 0, none: 0 }, issues: 0,
+};
+
 suite('htmlTemplates Test Suite', () => {
 
   // ── nonce ──────────────────────────────────────────────────────────────────
@@ -51,7 +56,7 @@ suite('htmlTemplates Test Suite', () => {
     const webview = createMockWebview();
     const data: ParsedDocument = {
       modules: [],
-      stats: { total: 0, done: 0, open: 0, partial: 0, future: 0 },
+      schemaVersion: 1, stats: EMPTY_STATS,
       filePath: '/test.md',
     };
     const settings: ExtensionSettings = {
@@ -85,7 +90,7 @@ suite('htmlTemplates Test Suite', () => {
 
   test('getHtml — isFixedFile omits drop overlay', () => {
     const webview = createMockWebview();
-    const data: ParsedDocument = { modules: [], stats: { total: 0, done: 0, open: 0, partial: 0, future: 0 } };
+    const data: ParsedDocument = { modules: [], schemaVersion: 1, stats: EMPTY_STATS };
     const settings: ExtensionSettings = {
       defaultSort: 'manual', collapseByDefault: false, showDoneItems: true,
       showFutureItems: true, gitIntegration: true, gitHighlight: true,

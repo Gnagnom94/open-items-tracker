@@ -10,4 +10,10 @@ vsc-extension-quickstart.md
 **/*.ts
 **/.vscode-test.*
 scripts/**
+out/**
+plugin-src/**
+dist/plugin/**
+tsconfig.plugin.json
+media/antigravity-theme.css
 media/demos/**
+!skills/**

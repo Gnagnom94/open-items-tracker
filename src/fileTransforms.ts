@@ -2,6 +2,12 @@
 // Zero I/O — each function receives lines and returns modified lines.
 // Used by both the fs-based fileEditor and the TextDocument-based documentEditor.
 
+import type { Evidence, ItemStatus } from './shared/types';
+import {
+  isSchemaV2, hasV2Metadata, parseItemLine, formatItemLine, withStatus, withEvidence,
+  type ItemLineModel,
+} from './itemLine';
+
 /** A pure transformation: receives lines, returns modified lines. */
 export type LinesTransform = (lines: string[]) => string[];
 
@@ -21,6 +27,26 @@ function nextSectionIdx(lines: string[], startIdx: number): number {
     if (lines[i].startsWith('## ') || lines[i].startsWith('### ')) { return i; }
   }
   return lines.length;
+}
+
+// ── schema v2 ─────────────────────────────────────────────────────────────────
+
+/** v2 path applies when the document declares schema v2 or the line already carries v2 metadata. */
+function usesV2(lines: string[], rawLine: string): boolean {
+  return isSchemaV2(lines) || hasV2Metadata(rawLine);
+}
+
+/** Rewrite one item line through the v2 model, preserving evidence, ADR refs and markers. */
+function rewriteV2(
+  lines: string[], idx: number,
+  fn: (m: ItemLineModel, schemaV2: boolean, today: string) => ItemLineModel
+): string[] {
+  const result = [...lines];
+  const today = new Date().toISOString().slice(0, 10);
+  const trailingCr = result[idx].endsWith('\r') ? '\r' : '';
+  const model = parseItemLine(result[idx])!;
+  result[idx] = formatItemLine(fn(model, isSchemaV2(lines), today)) + trailingCr;
+  return result;
 }
 
 function extractFromDone(rawLine: string): { text: string; note?: string } {
@@ -51,6 +77,9 @@ export function toggleItem(rawLine: string): LinesTransform {
     const result = [...lines];
     const idx = result.findIndex(l => l === rawLine);
     if (idx === -1) { return result; }
+    if (usesV2(lines, rawLine)) {
+      return rewriteV2(lines, idx, (m, v2, today) => withStatus(m, m.checked ? 'open' : 'done', today, v2));
+    }
     const today = new Date().toISOString().slice(0, 10);
     if (rawLine.trimStart().startsWith('- [x]')) {
       const { text, note } = extractFromDone(rawLine);
@@ -67,12 +96,15 @@ export function toggleItem(rawLine: string): LinesTransform {
 
 export function changeItemStatus(
   rawLine: string,
-  newStatus: 'open' | 'partial' | 'future' | 'done'
+  newStatus: ItemStatus
 ): LinesTransform {
   return (lines) => {
     const result = [...lines];
     const idx = result.findIndex(l => l === rawLine);
     if (idx === -1) { return result; }
+    if (usesV2(lines, rawLine) || newStatus === 'rework' || newStatus === 'archived') {
+      return rewriteV2(lines, idx, (m, v2, today) => withStatus(m, newStatus, today, v2));
+    }
 
     const today = new Date().toISOString().slice(0, 10);
     const isDone = rawLine.trimStart().startsWith('- [x]');
@@ -101,6 +133,9 @@ export function editItemText(rawLine: string, newText: string): LinesTransform {
     const result = [...lines];
     const idx = result.findIndex(l => l === rawLine);
     if (idx === -1) { return result; }
+    if (usesV2(lines, rawLine)) {
+      return rewriteV2(lines, idx, m => ({ ...m, text: newText }));
+    }
     if (rawLine.trimStart().startsWith('- [x]')) {
       result[idx] = rawLine.replace(/~~\*\*.+?\*\*~~/, `~~**${newText}**~~`);
     } else if (/\*\*.+?\*\*/.test(rawLine)) {
@@ -122,6 +157,9 @@ export function editItemNote(rawLine: string, newNote: string): LinesTransform {
     const result = [...lines];
     const idx = result.findIndex(l => l === rawLine);
     if (idx === -1) { return result; }
+    if (usesV2(lines, rawLine)) {
+      return rewriteV2(lines, idx, m => ({ ...m, note: newNote.trim() || undefined }));
+    }
     if (rawLine.trimStart().startsWith('- [x]')) {
       const baseMatch = rawLine.match(/^(.*~~\*\*.+?\*\*~~ — done \(\d{4}-\d{2}-\d{2}\))\./);
       if (baseMatch) {
@@ -137,6 +175,17 @@ export function editItemNote(rawLine: string, newNote: string): LinesTransform {
       result[idx] = newNote ? `${base.trimEnd()} — ${newNote}` : base.trimEnd();
     }
     return result;
+  };
+}
+
+// ── change evidence (schema v2) ───────────────────────────────────────────────
+
+/** Set or clear the evidence tag. Non-`Impl` evidence unchecks a done item. */
+export function changeItemEvidence(rawLine: string, evidence: Evidence | undefined): LinesTransform {
+  return (lines) => {
+    const idx = lines.findIndex(l => l === rawLine);
+    if (idx === -1) { return [...lines]; }
+    return rewriteV2(lines, idx, m => withEvidence(m, evidence));
   };
 }
 
@@ -191,8 +240,73 @@ export function addItem(parentRawLine: string, text: string): LinesTransform {
       if (!isModule && result[i].startsWith('### ')) { break; }
       if (result[i].startsWith('- [')) { insertAfter = i; }
     }
-    result.splice(insertAfter + 1, 0, `- [ ] **${text}**`);
+    result.splice(insertAfter + 1, 0, isSchemaV2(lines) ? `- [ ] **${text}** — \`Spec\`` : `- [ ] **${text}**`);
     return result;
+  };
+}
+
+// ── add item with schema v2 metadata ──────────────────────────────────────────
+
+export interface NewItemInput {
+  /** Item id, prepended to the title as `RF-1.2: Title`. Optional. */
+  id?: string;
+  title: string;
+  evidence?: Evidence;
+  /** Governing decisions, e.g. ['ADR-0014']. */
+  adrRefs?: string[];
+  note?: string;
+}
+
+/** Append an item under a module or sub-section, with evidence, decisions and note. */
+export function addDetailedItem(parentRawLine: string, input: NewItemInput): LinesTransform {
+  return (lines) => {
+    const result = [...lines];
+    const parentIdx = result.findIndex(l => l === parentRawLine);
+    if (parentIdx === -1) { return result; }
+    const isModule = parentRawLine.startsWith('## ');
+    let insertAfter = parentIdx;
+    for (let i = parentIdx + 1; i < result.length; i++) {
+      if (result[i].startsWith('## ')) { break; }
+      if (!isModule && result[i].startsWith('### ')) { break; }
+      if (result[i].startsWith('- [')) { insertAfter = i; }
+    }
+    const line = formatItemLine({
+      checked: false,
+      text: input.id ? `${input.id}: ${input.title}` : input.title,
+      markers: [],
+      evidence: input.evidence ?? (isSchemaV2(lines) ? 'Spec' : undefined),
+      adrRefs: input.adrRefs ?? [],
+      note: input.note,
+    });
+    result.splice(insertAfter + 1, 0, line);
+    return result;
+  };
+}
+
+// ── decisions on an item ──────────────────────────────────────────────────────
+
+/** Replace the decisions an item references. */
+export function setItemDecisions(rawLine: string, adrRefs: string[]): LinesTransform {
+  return (lines) => {
+    const idx = lines.findIndex(l => l === rawLine);
+    if (idx === -1) { return [...lines]; }
+    return rewriteV2(lines, idx, m => ({ ...m, adrRefs: [...adrRefs] }));
+  };
+}
+
+/**
+ * Move an item to a newer decision: `ADR-old → ADR-new`, ♻️ rework, and a delta
+ * note. Used when a decision is superseded and the item was already built.
+ */
+export function markItemRework(rawLine: string, fromId: string, toId: string, delta?: string): LinesTransform {
+  return (lines) => {
+    const idx = lines.findIndex(l => l === rawLine);
+    if (idx === -1) { return [...lines]; }
+    return rewriteV2(lines, idx, (m, v2, today) => {
+      const reworked = withStatus(m, 'rework', today, v2);
+      const others = m.adrRefs.filter(r => !r.includes(fromId) && !r.includes(toId));
+      return { ...reworked, adrRefs: [...others, `${fromId} → ${toId}`], note: delta ?? m.note };
+    });
   };
 }
 

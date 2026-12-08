@@ -8,11 +8,12 @@ import { WebviewHost } from './webviewHost';
 import { applyDocTransform } from './documentEditor';
 import type { LinesTransform } from './fileTransforms';
 import type { HistoryState } from './shared/types';
+import { BACKLOG_EDITOR_VIEW_TYPE } from './viewTypes';
 
 // ── Provider ─────────────────────────────────────────────────────────────────
 
 export class OpenItemsEditorProvider implements vscode.CustomTextEditorProvider {
-  public static readonly viewType = 'openItemsTracker.markdownEditor';
+  public static readonly viewType = BACKLOG_EDITOR_VIEW_TYPE;
 
   /**
    * Last active CustomEditorHost — used exclusively by demo:* recording commands.
@@ -20,6 +21,9 @@ export class OpenItemsEditorProvider implements vscode.CustomTextEditorProvider 
    * If two custom editors are open (split view), this points to whichever was last opened.
    */
   private static _lastHost: CustomEditorHost | null = null;
+
+  /** Open hosts by document URI, so an item can be focused from elsewhere. */
+  private readonly _hosts = new Map<string, CustomEditorHost>();
 
   constructor(private readonly _extensionUri: vscode.Uri) {}
 
@@ -30,13 +34,22 @@ export class OpenItemsEditorProvider implements vscode.CustomTextEditorProvider 
   ): void {
     const host = new CustomEditorHost(this._extensionUri, webviewPanel, document);
     OpenItemsEditorProvider._lastHost = host;
+    const key = document.uri.toString();
+    this._hosts.set(key, host);
     webviewPanel.onDidDispose(() => {
+      if (this._hosts.get(key) === host) { this._hosts.delete(key); }
       if (OpenItemsEditorProvider._lastHost === host) {
         OpenItemsEditorProvider._lastHost = null;
       }
     });
   }
   /* c8 ignore stop */
+
+  /* c8 ignore next 4 -- needs an open Open Items editor for that document */
+  /** Bring an item into view in the Open Items editor of `uri`, if one is open. */
+  public focusItem(uri: vscode.Uri, itemId: string): void {
+    this._hosts.get(uri.toString())?.focusItem(itemId);
+  }
 
   /* c8 ignore next 4 -- demo recording only */
   /** Send a demo:* message to the active custom editor webview. */
@@ -125,10 +138,18 @@ class CustomEditorHost extends WebviewHost {
 
   // ── Override: undo/redo delegated to VS Code native ───────────────────────
 
-  /* c8 ignore next 3 -- covered via bundled dist/ code, not out/ test build */
+  /* c8 ignore start -- covered via bundled dist/ code, not out/ test build */
   protected override handleUndo(): void {
+    // A multi-file action (import, supersede…) is undone as a whole while its files are untouched.
+    if (this.lastTransaction?.isCurrent()) { this.track(this.undoTransaction().then(() => undefined)); return; }
     vscode.commands.executeCommand('undo');
   }
+
+  /** The bound document is saved together with multi-file actions, without asking. */
+  protected override boundDocumentPath(): string {
+    return this._document.uri.fsPath;
+  }
+  /* c8 ignore stop */
 
   /* c8 ignore next 3 -- covered via bundled dist/ code, not out/ test build */
   protected override handleRedo(): void {
@@ -169,8 +190,17 @@ class CustomEditorHost extends WebviewHost {
       })
     );
     this.setupChangeListener();
+    this.setupSourceWatchers();
     this.render();
   }
+
+  /* c8 ignore start -- covered via bundled dist/ code */
+  /** Scroll to and highlight an item: used when navigating from a decision. */
+  public focusItem(itemId: string): void {
+    this.focus = { tab: 'items', itemId };
+    this.render();
+  }
+  /* c8 ignore stop */
 
   // ── Dispose ───────────────────────────────────────────────────────────────
 

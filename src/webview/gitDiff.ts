@@ -385,11 +385,13 @@ function diffItemList(currentItems: OpenItem[], headItems: OpenItem[]): {
 }
 
 function extractId(text: string): string | undefined {
-  const m1 = text.match(/^([A-Z0-9_-]+-\d+)/i);
+  // Dotted ids (RF-1.1, RF-1.10) must stay distinct, or items cross-match.
+  const m1 = text.match(/^([A-Z0-9_-]+-\d+(?:\.\d+)*)/i);
   if (m1) { return m1[1].toLowerCase(); }
   return undefined;
 }
 
 function itemIdentical(a: OpenItem, b: OpenItem): boolean {
-  return a.text === b.text && a.status === b.status && a.note === b.note;
+  return a.text === b.text && a.status === b.status && a.note === b.note &&
+    a.evidence === b.evidence && (a.adrRefs ?? []).join('|') === (b.adrRefs ?? []).join('|');
 }

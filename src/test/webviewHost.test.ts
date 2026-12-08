@@ -230,6 +230,24 @@ suite('WebviewHost Test Suite', () => {
     assert.ok(content.includes('🔄'));
   });
 
+  test('handleMessage — changeEvidence sets and clears the tag', () => {
+    setStoredPath(tmpFile);
+    host.testHandleMessage({ command: 'changeEvidence', rawLine: '- [ ] **Task A**', evidence: 'Proto' });
+    let content = fs.readFileSync(tmpFile, 'utf8');
+    assert.ok(content.includes('- [ ] **Task A** — `Proto`'));
+    host.testHandleMessage({ command: 'changeEvidence', rawLine: '- [ ] **Task A** — `Proto`', evidence: '' });
+    content = fs.readFileSync(tmpFile, 'utf8');
+    assert.ok(content.includes('- [ ] **Task A**'));
+    assert.ok(!content.includes('`Proto`'));
+  });
+
+  test('handleMessage — changeEvidence without rawLine is no-op', () => {
+    setStoredPath(tmpFile);
+    const before = fs.readFileSync(tmpFile, 'utf8');
+    host.testHandleMessage({ command: 'changeEvidence', evidence: 'Impl' });
+    assert.strictEqual(fs.readFileSync(tmpFile, 'utf8'), before);
+  });
+
   test('handleMessage — editItem', () => {
     setStoredPath(tmpFile);
     host.testHandleMessage({ command: 'editItem', rawLine: '- [ ] **Task A**', newText: 'Renamed' });

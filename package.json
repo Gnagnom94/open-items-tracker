@@ -2,7 +2,7 @@
   "name": "open-items-tracker",
   "displayName": "Open Items Tracker",
   "description": "Visualize, edit, and manage your open-items.md backlog inside VS Code, Cursor, Windsurf, and Antigravity IDE. Full CRUD for modules, sub-sections, and items; drag-to-reorder; inline editing; sort strategies; live file sync; and AI skill auto-install.",
-  "version": "0.4.2",
+  "version": "0.7.0",
   "publisher": "Gnagnom94",
   "repository": {
     "type": "git",
@@ -171,17 +171,17 @@
         "openItemsTracker.promptSkillInstall": {
           "type": "boolean",
           "default": true,
-          "description": "Show a one-time prompt to install the Open Items Tracker AI skill into your AI coding assistant (Claude Code or Antigravity IDE) when the extension activates."
+          "description": "Show a prompt on activation to install or update the bundled AI skills (open-items-tracker, call-analyzer, decision-diary) for your AI coding assistant. A skill already installed under a prefixed name (e.g. team-call-analyzer) counts as installed."
         },
         "openItemsTracker.skillPathClaudeCode": {
           "type": "string",
           "default": "",
-          "description": "Override the target directory for the AI skill when running in VS Code (Claude Code). Leave empty to use the default: ~/.claude/skills/open-items-tracker/"
+          "description": "Override the skills folder used in VS Code, Cursor and Windsurf (Claude Code). The bundled skills are installed side by side in it. Leave empty for the default: ~/.claude/skills/. A path ending in /open-items-tracker is also accepted (its parent folder is used)."
         },
         "openItemsTracker.skillPathAntigravity": {
           "type": "string",
           "default": "",
-          "description": "Override the target directory for the AI skill when running in Antigravity IDE. Leave empty to use the default: ~/.gemini/config/skills/open-items-tracker/"
+          "description": "Override the skills folder used in Antigravity IDE. The bundled skills are installed side by side in it. Leave empty for the default: ~/.gemini/config/skills/. A path ending in /open-items-tracker is also accepted (its parent folder is used)."
         }
       }
     },
@@ -195,6 +195,16 @@
           }
         ],
         "priority": "option"
+      },
+      {
+        "viewType": "openItemsTracker.decisionEditor",
+        "displayName": "Open Items Tracker — Decision",
+        "selector": [
+          {
+            "filenamePattern": "**/decisions/ADR-*.md"
+          }
+        ],
+        "priority": "default"
       }
     ]
   },
@@ -212,9 +222,14 @@
     "release:ovsx": "ovsx publish *.vsix",
     "release:vsce": "vsce publish --packagePath *.vsix",
     "record-demos": "npm run compile && npm run compile-tests && node scripts/record-demos.js",
-    "coverage": "vscode-test --coverage --coverage-reporter json --coverage-reporter text --coverage-output ./coverage && node scripts/dedup-coverage.mjs"
+    "sync-skills": "node scripts/sync-skills.js",
+    "coverage": "vscode-test --coverage --coverage-reporter json --coverage-reporter text --coverage-output ./coverage && node scripts/dedup-coverage.mjs",
+    "plugin:check-types": "tsc -p tsconfig.plugin.json --noEmit",
+    "plugin:build": "npm run plugin:check-types && node scripts/build-plugin.js",
+    "plugin:validate": "agy plugin validate dist/plugin/open-items-tracker --strict"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
     "@resvg/resvg-js": "^2.6.2",
     "@types/mocha": "^10.0.10",
     "@types/node": "22.x",

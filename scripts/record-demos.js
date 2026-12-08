@@ -22,36 +22,35 @@ const ANTIGRAVITY_PATH = path.join(
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const DEMO_WORKSPACE_TEMPLATE = path.join(__dirname, 'demo-workspace');
 const DEMO_WORKSPACE = path.join(PROJECT_ROOT, '.demo-workspace');
-const EXAMPLE_FILE = path.join(PROJECT_ROOT, 'open-items.example.md');
+// Under the system temp folder, shown as ~\AppData\... by the installer.
+const DEMO_SKILLS = path.join(require('os').tmpdir(), 'open-items-demo-skills');
 
 // ── Workspace preparation ───────────────────────────────────────────────────
 
 function prepareWorkspace() {
   console.log('📁 Preparing demo workspace...');
 
-  // Clean previous workspace
-  if (fs.existsSync(DEMO_WORKSPACE)) {
-    fs.rmSync(DEMO_WORKSPACE, { recursive: true, force: true });
+  for (const dir of [DEMO_WORKSPACE, DEMO_SKILLS]) {
+    if (fs.existsSync(dir)) { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 
-  // Create workspace structure
-  fs.mkdirSync(path.join(DEMO_WORKSPACE, 'docs'), { recursive: true });
-  fs.mkdirSync(path.join(DEMO_WORKSPACE, '.vscode'), { recursive: true });
+  // Backlog (schema v2), decision register, call minutes and diary
+  fs.cpSync(DEMO_WORKSPACE_TEMPLATE, DEMO_WORKSPACE, { recursive: true });
 
-  // Copy settings
-  fs.copyFileSync(
-    path.join(DEMO_WORKSPACE_TEMPLATE, '.vscode', 'settings.json'),
-    path.join(DEMO_WORKSPACE, '.vscode', 'settings.json')
-  );
+  // The skills demo installs into a throwaway folder, never into the real one.
+  // A prefixed variant shows how an existing skill "covers" a bundled one.
+  const variant = path.join(DEMO_SKILLS, 'team-decision-diary');
+  fs.mkdirSync(variant, { recursive: true });
+  fs.writeFileSync(path.join(variant, 'SKILL.md'), ['---', 'name: team-decision-diary', '---', ''].join('\n'));
+  const settingsPath = path.join(DEMO_WORKSPACE, '.vscode', 'settings.json');
+  const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  settings['openItemsTracker.skillPathClaudeCode'] = DEMO_SKILLS;
+  settings['openItemsTracker.skillPathAntigravity'] = DEMO_SKILLS;
+  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
 
-  // Copy compact demo file as docs/open-items.md (fits in viewport)
-  fs.copyFileSync(
-    path.join(DEMO_WORKSPACE_TEMPLATE, 'docs', 'demo-open-items.md'),
-    path.join(DEMO_WORKSPACE, 'docs', 'open-items.md')
-  );
-
-  // Initialize git repo (needed for git diff demos)
+  // Initialize git repo (needed for git diff demos, and to reset between scenarios)
   execSync('git init', { cwd: DEMO_WORKSPACE, stdio: 'ignore' });
+  execSync('git config core.autocrlf false', { cwd: DEMO_WORKSPACE, stdio: 'ignore' });
   execSync('git add -A', { cwd: DEMO_WORKSPACE, stdio: 'ignore' });
   execSync('git -c user.name="Demo" -c user.email="demo@test.com" commit -m "initial"', {
     cwd: DEMO_WORKSPACE,
@@ -124,6 +123,7 @@ async function main() {
       extensionTestsEnv: {
         DEMO_OUTPUT_DIR: outputDir,
         DEMO_WORKSPACE_PATH: DEMO_WORKSPACE,
+        DEMO_SKILLS_PATH: DEMO_SKILLS,
         DEMO_SCENARIOS: scenarioFilter,
       },
     });
@@ -144,8 +144,8 @@ async function main() {
     process.exit(1);
   } finally {
     // Cleanup workspace
-    if (fs.existsSync(DEMO_WORKSPACE)) {
-      fs.rmSync(DEMO_WORKSPACE, { recursive: true, force: true });
+    for (const dir of [DEMO_WORKSPACE, DEMO_SKILLS]) {
+      if (fs.existsSync(dir)) { fs.rmSync(dir, { recursive: true, force: true }); }
     }
   }
 }

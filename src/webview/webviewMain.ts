@@ -2,39 +2,29 @@
 // Bundled by esbuild with platform: 'browser' → dist/webview.js
 // Runs inside the VS Code webview iframe — no Node.js, no vscode API (except postMessage).
 
+import { installDemoMode } from './demo';
 import type {
   ParsedDocument, Module, OpenItem,
   ExtensionSettings, RenderGitState, HistoryState,
+  Decision, DecisionRegister, InboxEntry, SnapshotInitData,
 } from '../shared/types';
-
-// ── VS Code API ──────────────────────────────────────────────────────────────
-
-interface VsCodeApi {
-  postMessage(msg: unknown): void;
-  getState(): Record<string, unknown> | undefined;
-  setState(state: Record<string, unknown>): void;
-}
-
-declare function acquireVsCodeApi(): VsCodeApi;
-
-const vscode = acquireVsCodeApi();
+import { vscode, esc, renderMarkdownLinks, showAddInput, startInlineEdit, post } from './dom';
+import {
+  renderDecisionsView, bindDecisionsView, renderDetail, DEFAULT_DECISION_STATE,
+  type DecisionViewState, type DecisionViewEnv,
+} from './decisionView';
+import { renderInboxView, bindInboxView, DEFAULT_INBOX_STATE, type InboxViewState } from './inboxView';
 
 // ── Init data (injected by the extension host in a <script> tag) ─────────────
 
-interface InitData {
-  data: ParsedDocument;
-  settings: ExtensionSettings;
-  historyState: HistoryState;
-  gitState: RenderGitState;
-  isFixedFile?: boolean;
-  demoMode?: boolean;
-}
+type InitData = SnapshotInitData;
 
-const initData: InitData = (window as unknown as { __INIT_DATA__: InitData }).__INIT_DATA__;
+let initData: InitData = (window as unknown as { __INIT_DATA__: InitData }).__INIT_DATA__;
 
 // ── State ────────────────────────────────────────────────────────────────────
 
 let activeFilter = 'all';
+let activeEvidence = 'all';
 let searchQuery = '';
 let currentSort = 'manual';
 let currentSettings: ExtensionSettings | null = null;
@@ -44,38 +34,44 @@ let isItemDrag = false;
 let isModuleDrag = false;
 let isSubDrag = false;
 
+let activeTab = 'items';
+let decisionState: DecisionViewState = Object.assign({}, DEFAULT_DECISION_STATE);
+let inboxState: InboxViewState = Object.assign({}, DEFAULT_INBOX_STATE);
+
 function saveState(): void {
-  vscode.setState({ currentSort, activeFilter });
+  vscode.setState({ currentSort, activeFilter, activeEvidence, activeTab, decisionState, inboxState });
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-function esc(s: string): string {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** True when the rendered document declares schema v2 (provenance metadata). */
+function isV2(): boolean {
+  return !!initData && initData.data.schemaVersion === 2;
 }
 
-function renderMarkdownLinks(escaped: string): string {
-  const linkRe = new RegExp('\\[([^\\]]+)\\]\\(([^)]+)\\)', 'g');
-  const lineRe = new RegExp('^L(\\d+)(?:-L?(\\d+))?$');
-  return escaped.replace(linkRe, function (_match: string, text: string, target: string) {
-    const safeTarget = target.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
-    let tooltip = safeTarget;
-    const hashIdx = safeTarget.indexOf('#');
-    if (hashIdx > 0) {
-      const filePart = safeTarget.substring(0, hashIdx);
-      const fragment = safeTarget.substring(hashIdx + 1);
-      const lineMatch = fragment.match(lineRe);
-      if (lineMatch) {
-        tooltip = filePart + ' \u2014 line' + (lineMatch[2] ? 's ' + lineMatch[1] + '-' + lineMatch[2] : ' ' + lineMatch[1]);
-      }
-    }
-    return '<a href="#" class="item-link" data-link-target="' + esc(safeTarget) + '" title="' + esc(tooltip) + '">' + text + '</a>';
-  });
+function register(): DecisionRegister {
+  return (initData && initData.register) || { decisions: [], unknownRefs: {} };
+}
+
+function inboxEntries(): InboxEntry[] {
+  return (initData && initData.inbox) || [];
+}
+
+function selectedContextSet(): ReadonlySet<string> {
+  return new Set((initData && initData.selectedContextKeys) || []);
+}
+
+function decisionById(id: string): Decision | undefined {
+  return register().decisions.filter(function (d) { return d.id === id; })[0];
+}
+
+function allItems(data: ParsedDocument): OpenItem[] {
+  return data.modules.reduce(function (acc: OpenItem[], m: Module) {
+    return acc.concat(m.items, m.subSections.reduce(function (a: OpenItem[], s) { return a.concat(s.items); }, []));
+  }, []);
 }
 
 // ── Sort ─────────────────────────────────────────────────────────────────────
 
-const STATUS_ORDER: Record<string, number> = { open: 0, partial: 1, future: 2, done: 3 };
+const STATUS_ORDER: Record<string, number> = { open: 0, rework: 1, partial: 2, future: 3, done: 4, archived: 5 };
 
 function sortedItems(items: OpenItem[], strategy: string): OpenItem[] {
   if (strategy === 'manual') { return items.slice(); }
@@ -133,7 +129,9 @@ function applyFilter(): void {
     if (status === 'done' && currentSettings && !currentSettings.showDoneItems) { item.style.display = 'none'; return; }
     if (status === 'future' && currentSettings && !currentSettings.showFutureItems) { item.style.display = 'none'; return; }
     const text = (item.textContent || '').toLowerCase();
-    item.style.display = (filter === 'all' || status === filter) && (!query || text.indexOf(query) >= 0) ? '' : 'none';
+    const evidence = item.getAttribute('data-evidence') || 'none';
+    const evidenceOk = activeEvidence === 'all' || evidence === activeEvidence;
+    item.style.display = (filter === 'all' || status === filter) && evidenceOk && (!query || text.indexOf(query) >= 0) ? '' : 'none';
   });
   document.querySelectorAll<HTMLElement>('.module-card').forEach(function (card) {
     const items = Array.from(card.querySelectorAll<HTMLElement>('.item'));
@@ -149,16 +147,56 @@ function renderItem(item: OpenItem, origIdx: number): string {
   const gitClass = gitStatus !== 'clean' && currentSettings && currentSettings.gitHighlight ? ' git-' + gitStatus : '';
 
   const checked = item.status === 'done' ? ' checked' : '';
-  const textClass = item.status === 'done' ? 'item-text done' : 'item-text';
+  const textClass = item.status === 'done' || item.status === 'archived' ? 'item-text done' : 'item-text';
   const rawKey = encodeURIComponent(item.rawLine || '');
+
+  const opt = function (value: string, label: string, current: string): string {
+    return '<option value="' + value + '"' + (current === value ? ' selected' : '') + '>' + label + '</option>';
+  };
+  const v2Item = isV2() || !!item.evidence || !!item.adrRefs || item.status === 'rework' || item.status === 'archived';
 
   const statusSelect =
     '<select class="item-status-select status-' + item.status + '" data-raw="' + rawKey + '">' +
-    '<option value="open"' + (item.status === 'open' ? ' selected' : '') + '>Open</option>' +
-    '<option value="partial"' + (item.status === 'partial' ? ' selected' : '') + '>🔄 Partial</option>' +
-    '<option value="future"' + (item.status === 'future' ? ' selected' : '') + '>🔮 Future</option>' +
-    '<option value="done"' + (item.status === 'done' ? ' selected' : '') + '>✅ Done</option>' +
+    opt('open', 'Open', item.status) +
+    opt('partial', '🔄 Partial', item.status) +
+    (v2Item ? opt('rework', '♻️ Rework', item.status) : '') +
+    opt('future', '🔮 Future', item.status) +
+    opt('done', '✅ Done', item.status) +
+    (v2Item ? opt('archived', '⛔ Archived', item.status) : '') +
     '</select>';
+
+  const evidenceSelect = v2Item
+    ? '<select class="item-evidence-select evidence-' + (item.evidence || 'none') + '" data-raw="' + rawKey + '" title="Evidence: where the proof of this item\'s state lives">' +
+      opt('', '— evidence', item.evidence || '') +
+      opt('Impl', 'Impl', item.evidence || '') +
+      opt('Proto', 'Proto', item.evidence || '') +
+      opt('Spec', 'Spec', item.evidence || '') +
+      opt('TBD', 'TBD', item.evidence || '') +
+      '</select>'
+    : '';
+
+  const adrHtml = item.adrRefs && item.adrRefs.length
+    ? '<span class="item-adrs">' + item.adrRefs.map(function (ref) {
+        const parts = ref.split(/\s*(?:→|->)\s*/);
+        const chips = parts.map(function (part, i) {
+          const id = (part.match(/ADR-\d{4}/) || [part])[0];
+          const decision = decisionById(id);
+          const stale = i < parts.length - 1;
+          const label = stale ? '<s>' + esc(part) + '</s>' : esc(part);
+          const title = decision
+            ? decision.title + ' — ' + decision.status + (decision.date ? ' · ' + decision.date : '')
+            : 'Decision not found in the register';
+          const cls = 'adr-chip' + (stale ? ' adr-stale' : '') +
+            (decision ? ' adr-' + decision.status : ' adr-missing');
+          return '<a href="#" class="' + cls + '" data-adr="' + esc(id) + '" title="' + esc(title) + '">' + label + '</a>';
+        });
+        return '<span class="adr-ref">' + chips.join('<span class="adr-arrow"> → </span>') + '</span>';
+      }).join('') + '</span>'
+    : '';
+
+  const issuesHtml = item.issues && item.issues.length
+    ? '<span class="item-issues" title="' + esc(item.issues.join('\n')) + '">⚠ ' + item.issues.length + '</span>'
+    : '';
 
   const dateHtml = item.date ? '<span class="item-date">' + esc(item.date) + '</span>' : '';
   const noteDiff = (currentSettings && currentSettings.gitHighlight && currentSettings.gitShowInlineDiff && currentGitState && currentGitState.itemNoteDiffHtml[item.rawLine]);
@@ -170,19 +208,31 @@ function renderItem(item: OpenItem, origIdx: number): string {
   }
 
   const textHtml = (currentSettings && currentSettings.gitHighlight && currentSettings.gitShowInlineDiff && currentGitState && currentGitState.itemDiffHtml[item.rawLine]) || renderMarkdownLinks(esc(item.text));
+  const isAntigravity = Boolean(initData && initData.hostKind === 'antigravity');
+  const itemCtxKey = 'item:' + (item.id || item.rawLine || '');
+  const mentionBtn = isAntigravity
+    ? '<button class="btn-mention' + (selectedContextSet().has(itemCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="item" data-ctx-key="' + esc(itemCtxKey) + '" data-raw="' + rawKey + '" title="Toggle @ mention in Antigravity chat">@</button>'
+    : '';
 
   return (
-    '<li class="item' + gitClass + '" data-status="' + item.status + '" data-raw="' + rawKey + '" data-text="' + esc(item.text) + '" data-orig-idx="' + origIdx + '">' +
+    '<li class="item' + gitClass + '" data-id="' + esc(item.id || '') + '" data-status="' + item.status + '" data-evidence="' + (item.evidence || 'none') + '" data-raw="' + rawKey + '" data-text="' + esc(item.text) + '" data-orig-idx="' + origIdx + '">' +
     '<span class="drag-handle" title="Drag to reorder">&#8942;</span>' +
     '<input type="checkbox" class="item-checkbox"' + checked + '>' +
     statusSelect +
+    evidenceSelect +
     '<div class="item-body">' +
     '<div class="' + textClass + '">' +
     '<span class="item-text-content" title="Click to edit">' + textHtml + '</span>' +
+    adrHtml +
+    issuesHtml +
     dateHtml +
     '</div>' +
     noteHtml +
     '</div>' +
+    mentionBtn +
+    ((isV2() || isAntigravity)
+      ? '<button class="btn-item-menu" title="Actions for this item">&#8943;</button>'
+      : '') +
     '<button class="btn-delete" data-raw="' + rawKey + '" title="Delete item">&#10005;</button>' +
     '</li>'
   );
@@ -220,24 +270,36 @@ function renderItems(items: OpenItem[], parentRaw: string): string {
 
 // ── Render module card ───────────────────────────────────────────────────────
 
+/** Same rules as the parser's document stats: v2 counts only `Impl` done items, excluding future and archived. */
 function getModuleStats(mod: Module): { total: number; done: number } {
   const all = mod.items.concat(mod.subSections.reduce(function (a: OpenItem[], s) { return a.concat(s.items); }, []));
-  return { total: all.length, done: all.filter(function (i) { return i.status === 'done'; }).length };
+  if (!isV2()) {
+    return { total: all.length, done: all.filter(function (i) { return i.status === 'done'; }).length };
+  }
+  const counted = all.filter(function (i) { return i.status !== 'future' && i.status !== 'archived'; });
+  return { total: counted.length, done: counted.filter(function (i) { return i.status === 'done' && i.evidence === 'Impl'; }).length };
 }
 
 function renderModuleCard(mod: Module, idx: number, settings: ExtensionSettings): string {
   const ms = getModuleStats(mod);
   const pct = ms.total > 0 ? Math.round(ms.done / ms.total * 100) : 0;
-  const collapsed = settings.collapseByDefault ? ' collapsed' : '';
+  const collapsed = settings.collapseByDefault || mod.isArchive ? ' collapsed' : '';
   const modRawKey = encodeURIComponent(mod.rawLine || '');
+
+  const isAntigravity = Boolean(initData && initData.hostKind === 'antigravity');
 
   const subHtml = mod.subSections.map(function (sub) {
     const subRawKey = encodeURIComponent(sub.rawLine || '');
+    const subCtxKey = 'subsection:' + (sub.rawLine || '');
+    const subMentionBtn = isAntigravity
+      ? '<button class="btn-mention' + (selectedContextSet().has(subCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="subsection" data-ctx-key="' + esc(subCtxKey) + '" data-mod-raw="' + modRawKey + '" data-sub-raw="' + subRawKey + '" title="Toggle sub-section @ context / comment">@</button>'
+      : '';
     return (
       '<div class="subsection" data-sub-raw="' + subRawKey + '">' +
       '<div class="subsection-header">' +
       '<span class="sub-drag-handle" title="Drag to reorder">&#8942;</span>' +
       '<div class="subsection-title" data-raw="' + subRawKey + '" title="Click to edit">' + esc(sub.title) + '</div>' +
+      subMentionBtn +
       '<button class="btn-delete" data-sub-raw="' + subRawKey + '" title="Delete sub-section">&#10005;</button>' +
       '</div>' +
       renderItems(sub.items, sub.rawLine || '') +
@@ -245,18 +307,26 @@ function renderModuleCard(mod: Module, idx: number, settings: ExtensionSettings)
     );
   }).join('');
 
+  const modCtxKey = 'module:' + (mod.rawLine || '');
+  const modMentionBtn = isAntigravity
+    ? '<button class="btn-mention' + (selectedContextSet().has(modCtxKey) ? ' is-selected' : '') + '" data-ctx-kind="module" data-ctx-key="' + esc(modCtxKey) + '" data-mod-raw="' + modRawKey + '" title="Toggle module @ mention in Antigravity chat">@</button>'
+    : '';
+
   return (
-    '<div class="module-card' + collapsed + '" data-mod-idx="' + idx + '">' +
+    '<div class="module-card' + collapsed + (mod.isArchive ? ' module-archive' : '') + '" data-mod-idx="' + idx + '">' +
     '<div class="module-header">' +
     '<span class="module-drag-handle" title="Drag to reorder">&#8942;&#8942;</span>' +
     '<div class="module-collapse">' +
     '<div class="module-title" data-raw="' + modRawKey + '" title="Click to edit">' + esc(mod.title) + '</div>' +
     '<div class="module-meta">' +
-    '<div class="mini-progress"><div class="mini-progress-fill" style="width:' + pct + '%"></div></div>' +
-    '<span class="module-count">' + ms.done + '/' + ms.total + '</span>' +
+    (mod.isArchive
+      ? '<span class="module-count">' + (mod.items.length + mod.subSections.reduce(function (n, s) { return n + s.items.length; }, 0)) + ' archived</span>'
+      : '<div class="mini-progress"><div class="mini-progress-fill" style="width:' + pct + '%"></div></div>' +
+        '<span class="module-count">' + ms.done + '/' + ms.total + '</span>') +
     '<span class="chevron">&#9660;</span>' +
     '</div>' +
     '</div>' +
+    modMentionBtn +
     '<button class="btn-delete" data-mod-raw="' + modRawKey + '" title="Delete module">&#10005;</button>' +
     '</div>' +
     '<div class="module-body">' +
@@ -271,54 +341,7 @@ function renderModuleCard(mod: Module, idx: number, settings: ExtensionSettings)
   );
 }
 
-// ── Inline add input ─────────────────────────────────────────────────────────
-
-function showAddInput(container: HTMLElement, placeholder: string, onConfirm: (text: string) => void): void {
-  const existing = container.querySelector('.add-input-wrapper');
-  if (existing) { existing.remove(); return; }
-  const wrapper = document.createElement('div');
-  wrapper.className = 'add-input-wrapper';
-  const input = document.createElement('input');
-  input.type = 'text'; input.className = 'inline-edit-input'; input.placeholder = placeholder;
-  wrapper.appendChild(input); container.appendChild(wrapper); input.focus();
-  let done = false;
-  function finish(save: boolean): void {
-    if (done) { return; } done = true;
-    const text = input.value.trim();
-    wrapper.remove();
-    if (save && text) { onConfirm(text); }
-  }
-  input.addEventListener('blur', function () { finish(false); });
-  input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-    if (e.key === 'Escape') { finish(false); }
-  });
-}
-
-// ── Inline text edit ─────────────────────────────────────────────────────────
-
-function startInlineEdit(el: HTMLElement, originalText: string, onSave: (text: string) => void, renderFn?: (text: string) => string): void {
-  const input = document.createElement('textarea');
-  input.className = 'inline-edit-input'; input.value = originalText; input.rows = 1;
-  el.replaceChildren(input); input.focus(); input.select();
-  let saved = false;
-  function restore(text: string): void {
-    if (renderFn) { el.innerHTML = renderFn(text); }
-    else { el.textContent = text; }
-  }
-  function save(): void {
-    if (saved) { return; } saved = true;
-    const newText = input.value.trim();
-    if (newText && newText !== originalText) { onSave(newText); restore(newText); }
-    else { restore(originalText); }
-  }
-  function cancel(): void { if (saved) { return; } saved = true; restore(originalText); }
-  input.addEventListener('blur', save);
-  input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
-    if (e.key === 'Escape') { input.removeEventListener('blur', save); cancel(); }
-  });
-}
+// ── Inline edit (items, headers, notes) ──────────────────────────────────────
 
 function initInlineEdit(root: HTMLElement): void {
   root.addEventListener('click', function (e) {
@@ -592,6 +615,10 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   const state = vscode.getState() || {};
   currentSort = (state.currentSort as string) || settings.defaultSort;
   activeFilter = (state.activeFilter as string) || 'all';
+  activeEvidence = data.schemaVersion === 2 ? (state.activeEvidence as string) || 'all' : 'all';
+  activeTab = (state.activeTab as string) || 'items';
+  decisionState = Object.assign({}, DEFAULT_DECISION_STATE, state.decisionState as DecisionViewState | undefined);
+  inboxState = Object.assign({}, DEFAULT_INBOX_STATE, state.inboxState as InboxViewState | undefined);
 
   const app = document.getElementById('app');
   if (!app) { return; }
@@ -600,17 +627,40 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   document.body.style.fontSize = settings.fontSize + 'px';
 
   const s = data.stats;
-  const pct = s.total > 0 ? Math.round(s.done / s.total * 100) : 0;
+  const pct = s.pct;
+  const v2 = data.schemaVersion === 2;
   let html = '';
 
   // Sticky topbar wrapper
   html += '<div class="topbar">';
 
   // header
+  const isAntigravity = Boolean(initData && initData.hostKind === 'antigravity');
   html += '<div class="header"><div class="header-row"><h1>Open Items</h1><div class="header-actions">';
-  html += '<button class="btn-icon" id="skillStatusBtn" title="AI Skill Status &amp; Install">&#x1F9E9;</button>';
+  if (isAntigravity && initData.workspaces && initData.workspaces.length > 0) {
+    html += '<select id="workspaceSelect" class="sort-select workspace-select" title="Switch active workspace">';
+    initData.workspaces.forEach(function (w) {
+      const selected = initData.activeWorkspaceRoot === w.root ? ' selected' : '';
+      const badge = w.backlogPath ? '' : ' (no backlog)';
+      html += '<option value="' + esc(w.root) + '"' + selected + '>' + esc(w.name + badge) + '</option>';
+    });
+    html += '</select>';
+  }
+  if (isAntigravity && initData.backlogCandidates && initData.backlogCandidates.length > 1) {
+    html += '<select id="backlogCandidateSelect" class="sort-select" title="Switch backlog file">';
+    initData.backlogCandidates.forEach(function (c) {
+      const selected = initData.activeBacklogPath === c.path ? ' selected' : '';
+      html += '<option value="' + esc(c.path) + '"' + selected + '>' + esc(c.label) + '</option>';
+    });
+    html += '</select>';
+  }
+  if (!isAntigravity) {
+    html += '<button class="btn-icon" id="skillStatusBtn" title="AI Skill Status &amp; Install">&#x1F9E9;</button>';
+  }
   if (!initData.isFixedFile) {
-    html += '<button class="btn-icon" id="useActiveBtn" title="Use active editor file">&#8601;</button>';
+    if (!isAntigravity) {
+      html += '<button class="btn-icon" id="useActiveBtn" title="Use active editor file">&#8601;</button>';
+    }
     html += '<button class="btn-icon" id="changeFileBtn" title="Choose file">&hellip;</button>';
     html += '<button class="btn-icon btn-icon-danger" id="clearFileBtn" title="Clear">&#128465;</button>';
   }
@@ -628,6 +678,10 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   html += '<button class="btn-icon btn-font" id="fontIncBtn" title="Increase font size">A+</button>';
   html += '</span>';
 
+  if (isAntigravity && data.filePath) {
+    html += '<button class="btn-secondary" id="validateBacklogBtn" title="Validate Schema v2 rules, links, and ADR register">Check</button>';
+    html += '<button class="btn-secondary" id="sendSummaryChatBtn" title="Attach backlog summary to chat">Chat &#8599;</button>';
+  }
   if (data.filePath) { html += '<button class="btn-secondary" id="openFileBtn">Raw &#8599;</button>'; }
   html += '</div></div>';
   if (data.lastUpdated) { html += '<div class="last-updated">Last updated: ' + esc(data.lastUpdated) + '</div>'; }
@@ -635,14 +689,47 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
 
   // stats
   html += '<div class="stats">';
-  html += '<div class="stat stat-total"><span class="stat-count">' + s.total + '</span><span class="stat-label">Total</span></div>';
-  html += '<div class="stat stat-done"><span class="stat-count done-color">' + s.done + '</span><span class="stat-label">Done</span></div>';
-  html += '<div class="stat stat-partial"><span class="stat-count partial-color">' + s.partial + '</span><span class="stat-label">Partial</span></div>';
-  html += '<div class="stat stat-open"><span class="stat-count">' + s.open + '</span><span class="stat-label">Open</span></div>';
-  if (s.future > 0) { html += '<div class="stat stat-future"><span class="stat-count future-color">' + s.future + '</span><span class="stat-label">Future</span></div>'; }
-  html += '<div class="stat stat-pct"><span class="stat-count pct-color">' + pct + '%</span><span class="stat-label">Complete</span></div>';
+  if (v2) {
+    // Schema v2: coverage is product truth only — [x] with `Impl`, over items that are neither future nor archived.
+    html += '<div class="stat stat-total" title="Items counted for coverage (excludes future and archived)"><span class="stat-count">' + s.counted + '</span><span class="stat-label">Tracked</span></div>';
+    html += '<div class="stat stat-done" title="Checked and backed by `Impl` evidence"><span class="stat-count done-color">' + s.completed + '</span><span class="stat-label">Implemented</span></div>';
+    html += '<div class="stat stat-partial"><span class="stat-count partial-color">' + s.partial + '</span><span class="stat-label">Partial</span></div>';
+    if (s.rework > 0) { html += '<div class="stat stat-rework" title="Built under a superseded decision"><span class="stat-count rework-color">' + s.rework + '</span><span class="stat-label">Rework</span></div>'; }
+    html += '<div class="stat stat-open"><span class="stat-count">' + s.open + '</span><span class="stat-label">Open</span></div>';
+    if (s.future > 0) { html += '<div class="stat stat-future"><span class="stat-count future-color">' + s.future + '</span><span class="stat-label">Future</span></div>'; }
+    html += '<div class="stat stat-pct" title="Implemented / Tracked"><span class="stat-count pct-color">' + pct + '%</span><span class="stat-label">Coverage</span></div>';
+  } else {
+    html += '<div class="stat stat-total"><span class="stat-count">' + s.total + '</span><span class="stat-label">Total</span></div>';
+    html += '<div class="stat stat-done"><span class="stat-count done-color">' + s.done + '</span><span class="stat-label">Done</span></div>';
+    html += '<div class="stat stat-partial"><span class="stat-count partial-color">' + s.partial + '</span><span class="stat-label">Partial</span></div>';
+    html += '<div class="stat stat-open"><span class="stat-count">' + s.open + '</span><span class="stat-label">Open</span></div>';
+    if (s.future > 0) { html += '<div class="stat stat-future"><span class="stat-count future-color">' + s.future + '</span><span class="stat-label">Future</span></div>'; }
+    html += '<div class="stat stat-pct"><span class="stat-count pct-color">' + pct + '%</span><span class="stat-label">Complete</span></div>';
+  }
   html += '</div>';
   html += '<div class="progress-wrap"><div class="progress-bar" style="width:' + pct + '%"></div></div>';
+
+  if (v2) {
+    // Evidence filter. Counts cover every item so they match what the filter shows;
+    // the coverage-oriented breakdown (active items only) stays in data.stats.evidence.
+    const byEvidence: Record<string, number> = { Impl: 0, Proto: 0, Spec: 0, TBD: 0, none: 0 };
+    data.modules.forEach(function (m) {
+      m.items.concat(m.subSections.reduce(function (a: OpenItem[], sub) { return a.concat(sub.items); }, []))
+        .forEach(function (i) { byEvidence[i.evidence || 'none']++; });
+    });
+    const evBtn = function (key: string, label: string, n: number, cls: string): string {
+      return '<button class="evidence-btn ' + cls + '" data-evidence="' + key + '">' + label + ' <span class="evidence-count">' + n + '</span></button>';
+    };
+    html += '<div class="evidence-bar" title="Filter by evidence: Impl = product, Proto = prototype only, Spec = specified, TBD = decision pending">';
+    html += evBtn('all', 'All evidence', s.total, 'evidence-all');
+    html += evBtn('Impl', 'Impl', byEvidence.Impl, 'evidence-Impl');
+    html += evBtn('Proto', 'Proto', byEvidence.Proto, 'evidence-Proto');
+    html += evBtn('Spec', 'Spec', byEvidence.Spec, 'evidence-Spec');
+    html += evBtn('TBD', 'TBD', byEvidence.TBD, 'evidence-TBD');
+    if (byEvidence.none > 0) { html += evBtn('none', 'No tag', byEvidence.none, 'evidence-none'); }
+    if (s.issues > 0) { html += '<span class="issues-summary" title="Items with line-level issues (hover ⚠ on an item). Run the skill\'s check_open_items.py for full validation.">⚠ ' + s.issues + ' issues</span>'; }
+    html += '</div>';
+  }
 
   // Git Status Panel
   if (settings.gitIntegration && currentGitState && currentGitState.isRepo && currentGitState.status !== 'error') {
@@ -684,18 +771,44 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   html += '<button class="filter-btn" data-filter="all">All (' + s.total + ')</button>';
   html += '<button class="filter-btn" data-filter="open">&#9744; Open (' + s.open + ')</button>';
   html += '<button class="filter-btn" data-filter="partial">&#128260; Partial (' + s.partial + ')</button>';
+  if (v2 && s.rework > 0) { html += '<button class="filter-btn" data-filter="rework">&#9851;&#65039; Rework (' + s.rework + ')</button>'; }
   if (settings.showDoneItems) { html += '<button class="filter-btn" data-filter="done">&#9989; Done (' + s.done + ')</button>'; }
   if (settings.showFutureItems && s.future > 0) { html += '<button class="filter-btn" data-filter="future">&#128302; Future (' + s.future + ')</button>'; }
+  if (v2 && s.archived > 0) { html += '<button class="filter-btn" data-filter="archived">&#9940; Archived (' + s.archived + ')</button>'; }
   html += '</div></div>';
+
+  // tabs — shown as soon as there is a register or an inbox to look at
+  const reg = register();
+  const pendingInbox = inboxEntries().filter(function (e) { return !e.linkedItemId && !e.discarded; }).length;
+  const showTabs = v2 || reg.decisions.length > 0 || inboxEntries().length > 0;
+  if (showTabs) {
+    const decisionIssues = reg.decisions.filter(function (d) { return d.issues.length > 0; }).length +
+      Object.keys(reg.unknownRefs).length;
+    html += '<div class="tabs">';
+    html += '<button class="tab-btn" data-tab="items">Items <span class="tab-count">' + s.counted + '</span></button>';
+    html += '<button class="tab-btn" data-tab="decisions">Decisions <span class="tab-count">' + reg.decisions.length + '</span>' +
+      (decisionIssues ? '<span class="tab-warn" title="' + decisionIssues + ' register issues">⚠</span>' : '') + '</button>';
+    html += '<button class="tab-btn" data-tab="inbox">Inbox <span class="tab-count">' + pendingInbox + '</span></button>';
+    html += '</div>';
+  } else {
+    activeTab = 'items';
+  }
 
   // End topbar
   html += '</div>';
 
   // modules grid
+  html += '<div class="tab-panel" id="tabItems">';
   html += '<div class="modules" id="modulesGrid">';
   data.modules.forEach(function (mod, idx) { html += renderModuleCard(mod, idx, settings); });
   html += '</div>';
   html += '<div class="btn-add-module-wrap"><button class="btn-add btn-add-module">+ Add module</button></div>';
+  html += '</div>';
+
+  if (showTabs) {
+    html += '<div class="tab-panel" id="tabDecisions"></div>';
+    html += '<div class="tab-panel" id="tabInbox"></div>';
+  }
 
   app.innerHTML = html;
 
@@ -705,20 +818,74 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   document.querySelectorAll('.filter-btn').forEach(function (btn) {
     btn.classList.toggle('active', btn.getAttribute('data-filter') === activeFilter);
   });
+  document.querySelectorAll('.evidence-btn').forEach(function (btn) {
+    btn.classList.toggle('active', btn.getAttribute('data-evidence') === activeEvidence);
+  });
   if (currentSort !== 'manual') { applyDomSort(currentSort); }
   applyFilter();
 
   const grid = document.getElementById('modulesGrid')!;
 
-  // accordion (click on module-collapse only, not title or delete)
+  // accordion (click on module-collapse only, not title, mention, or delete)
   grid.addEventListener('click', function (e) {
     const target = e.target as HTMLElement;
     if (target.closest('.inline-edit-input')) { return; }
-    if (target.closest('.btn-delete') || target.closest('.btn-add')) { return; }
+    if (target.closest('.btn-delete') || target.closest('.btn-add') || target.closest('.btn-mention')) { return; }
     const collapse = target.closest('.module-collapse');
     if (collapse && !target.closest('.module-title')) {
       const card = collapse.closest('.module-card');
       if (card) { card.classList.toggle('collapsed'); }
+    }
+  });
+
+  // @ context selection buttons (Antigravity MCP App)
+  grid.addEventListener('click', function (e) {
+    const btn = (e.target as HTMLElement).closest('.btn-mention') as HTMLElement | null;
+    if (!btn) { return; }
+    e.preventDefault();
+    e.stopPropagation();
+    const kind = btn.getAttribute('data-ctx-kind');
+    if (kind === 'item') {
+      const rawLine = decodeURIComponent(btn.getAttribute('data-raw') || '');
+      const item = allItems(data).filter(function (i) { return i.rawLine === rawLine; })[0];
+      post('toggleContextSelection', {
+        kind: 'item',
+        key: 'item:' + ((item && item.id) || rawLine),
+        itemId: item ? item.id : undefined,
+        rawLine: rawLine,
+        text: item ? item.text : rawLine,
+        status: item ? item.status : undefined,
+        evidence: item ? item.evidence : undefined,
+        note: item ? item.note : undefined,
+        adrRefs: item ? item.adrRefs : undefined,
+      });
+      return;
+    }
+    if (kind === 'module') {
+      const modRaw = decodeURIComponent(btn.getAttribute('data-mod-raw') || '');
+      const mod = data.modules.filter(function (m) { return m.rawLine === modRaw; })[0];
+      post('toggleContextSelection', {
+        kind: 'module',
+        key: 'module:' + modRaw,
+        title: mod ? mod.title : modRaw,
+        rawLine: modRaw,
+      });
+      return;
+    }
+    if (kind === 'subsection') {
+      const modRaw2 = decodeURIComponent(btn.getAttribute('data-mod-raw') || '');
+      const subRaw = decodeURIComponent(btn.getAttribute('data-sub-raw') || '');
+      const parentMod = data.modules.filter(function (m) { return m.rawLine === modRaw2; })[0];
+      const sub = parentMod
+        ? parentMod.subSections.filter(function (s) { return s.rawLine === subRaw; })[0]
+        : undefined;
+      post('toggleContextSelection', {
+        kind: 'subsection',
+        key: 'subsection:' + subRaw,
+        moduleTitle: parentMod ? parentMod.title : undefined,
+        subSectionTitle: sub ? sub.title : subRaw,
+        rawLine: subRaw,
+      });
     }
   });
 
@@ -742,6 +909,10 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
       const rawLine = decodeURIComponent(target.getAttribute('data-raw') || '');
       const newStatus = target.value;
       vscode.postMessage({ command: 'changeStatus', rawLine: rawLine, newStatus: newStatus });
+    }
+    if (target.tagName === 'SELECT' && target.classList.contains('item-evidence-select')) {
+      const rawLine2 = decodeURIComponent(target.getAttribute('data-raw') || '');
+      vscode.postMessage({ command: 'changeEvidence', rawLine: rawLine2, evidence: target.value });
     }
   });
 
@@ -817,6 +988,30 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
   if (clearBtn) { clearBtn.addEventListener('click', function () { vscode.postMessage({ command: 'clearFile' }); }); }
   const openBtn = document.getElementById('openFileBtn');
   if (openBtn) { openBtn.addEventListener('click', function () { vscode.postMessage({ command: 'openFile' }); }); }
+  const workspaceSelect = document.getElementById('workspaceSelect') as HTMLSelectElement | null;
+  if (workspaceSelect) {
+    workspaceSelect.addEventListener('change', function () {
+      vscode.postMessage({ command: 'selectWorkspace', workspaceRoot: workspaceSelect.value });
+    });
+  }
+  const candidateSelect = document.getElementById('backlogCandidateSelect') as HTMLSelectElement | null;
+  if (candidateSelect) {
+    candidateSelect.addEventListener('change', function () {
+      vscode.postMessage({ command: 'selectFile', path: candidateSelect.value });
+    });
+  }
+  const validateBacklogBtn = document.getElementById('validateBacklogBtn');
+  if (validateBacklogBtn) {
+    validateBacklogBtn.addEventListener('click', function () {
+      vscode.postMessage({ command: 'runValidateBacklog' });
+    });
+  }
+  const sendSummaryChatBtn = document.getElementById('sendSummaryChatBtn');
+  if (sendSummaryChatBtn) {
+    sendSummaryChatBtn.addEventListener('click', function () {
+      vscode.postMessage({ command: 'sendToChat', mode: 'attach', scope: 'summary', filePath: data.filePath, stats: data.stats });
+    });
+  }
 
   // Undo/Redo buttons
   const undoBtn = document.getElementById('undoBtn');
@@ -865,11 +1060,325 @@ function renderApp(data: ParsedDocument, settings: ExtensionSettings, historySta
     });
   });
 
+  // evidence filter (schema v2)
+  document.querySelectorAll('.evidence-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('.evidence-btn').forEach(function (b) { b.classList.remove('active'); });
+      btn.classList.add('active'); activeEvidence = btn.getAttribute('data-evidence') || 'all'; saveState(); applyFilter();
+    });
+  });
+
   // sort
   if (sortSelect) {
     sortSelect.addEventListener('change', function () { currentSort = sortSelect.value; saveState(); applyDomSort(currentSort); applyFilter(); });
   }
+
+  // tabs
+  function showTab(tab: string): void {
+    activeTab = tab;
+    const panels: Record<string, string> = { items: 'tabItems', decisions: 'tabDecisions', inbox: 'tabInbox' };
+    Object.keys(panels).forEach(function (key) {
+      const el = document.getElementById(panels[key]);
+      if (el) { el.style.display = key === tab ? '' : 'none'; }
+    });
+    document.querySelectorAll('.tab-btn').forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-tab') === tab);
+    });
+    // Item stats and filters belong to the Items tab only.
+    document.querySelectorAll<HTMLElement>('.stats, .progress-wrap, .evidence-bar, .controls').forEach(function (el) {
+      el.style.display = tab === 'items' ? '' : 'none';
+    });
+    saveState();
+  }
+  showTab(document.getElementById('tabDecisions') ? activeTab : 'items');
+  document.querySelectorAll('.tab-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () { showTab(btn.getAttribute('data-tab') || 'items'); });
+  });
+
+  // decision chips in the Items tab open the decision in the Decisions tab
+  const itemsPanel = document.getElementById('tabItems');
+  if (itemsPanel) {
+    itemsPanel.addEventListener('click', function (e) {
+      const chip = (e.target as HTMLElement).closest('a[data-adr]') as HTMLElement | null;
+      if (!chip) { return; }
+      e.preventDefault();
+      e.stopPropagation();
+      openDecision(chip.getAttribute('data-adr') || '');
+    }, true);
+  }
+
+  function openDecision(id: string): void {
+    if (!document.getElementById('tabDecisions')) { return; }
+    decisionState.openId = decisionById(id) ? id : undefined;
+    renderDecisionsTab();
+    showTab('decisions');
+  }
+
+  // Decisions tab
+  const decisionEnv: DecisionViewEnv = {
+    register: register(),
+    items: allItems(data),
+    schemaV2: data.schemaVersion === 2,
+    standalone: false,
+    allowContextSelect: isAntigravity,
+    selectedContextKeys: selectedContextSet(),
+    onFocusItem: focusItem,
+    onStateChange: function (next) { decisionState = next; saveState(); },
+  };
+  function renderDecisionsTab(): void {
+    decisionEnv.selectedContextKeys = selectedContextSet();
+    const panel = document.getElementById('tabDecisions');
+    if (!panel) { return; }
+    panel.innerHTML = renderDecisionsView(decisionEnv, decisionState);
+    bindDecisionsView(panel, decisionEnv, decisionState, renderDecisionsTab);
+  }
+  renderDecisionsTab();
+
+  // Inbox tab
+  const inboxEnv = {
+    entries: inboxEntries(),
+    modules: data.modules,
+    allowContextSelect: isAntigravity,
+    selectedContextKeys: selectedContextSet(),
+    onFocusItem: focusItem,
+    onStateChange: saveState,
+  };
+  const inboxPanel = document.getElementById('tabInbox');
+  if (inboxPanel) {
+    inboxPanel.innerHTML = renderInboxView(inboxEnv, inboxState);
+    bindInboxView(inboxPanel, inboxEnv, inboxState);
+  }
+
+  // Item ⋯ menu: decisions from the item side
+  grid.addEventListener('click', function (e) {
+    const btn = (e.target as HTMLElement).closest('.btn-item-menu') as HTMLElement | null;
+    if (!btn) { return; }
+    e.stopPropagation();
+    const li = btn.closest('.item') as HTMLElement;
+    const open = li.querySelector('.item-menu-panel');
+    document.querySelectorAll('.item-menu-panel').forEach(function (p) { p.remove(); });
+    if (open) { return; }
+    li.insertAdjacentHTML('beforeend', renderItemMenu(decodeURIComponent(li.getAttribute('data-raw') || '')));
+  });
+  grid.addEventListener('click', function (e) {
+    const act = (e.target as HTMLElement).closest('.item-menu-panel [data-menu]') as HTMLElement | null;
+    if (!act) { return; }
+    e.stopPropagation();
+    const panel = act.closest('.item-menu-panel') as HTMLElement;
+    const rawLine = decodeURIComponent(panel.getAttribute('data-raw') || '');
+    const item = allItems(data).filter(function (i) { return i.rawLine === rawLine; })[0];
+    const current: string[] = (item && item.adrRefs ? item.adrRefs.join(' ').match(/ADR-\d{4}/g) : null) || [];
+    const value = function (cls: string): string { return ((panel.querySelector(cls) as HTMLInputElement | HTMLSelectElement).value || '').trim(); };
+    switch (act.getAttribute('data-menu')) {
+      case 'attach': {
+        const id = value('.menu-attach');
+        if (id) { post('setItemDecisions', { rawLine: rawLine, adrRefs: current.filter(function (c) { return c !== id; }).concat([id]) }); }
+        break;
+      }
+      case 'create': {
+        const title = value('.menu-new-title');
+        if (title) { post('createDecision', { title: title, rawLine: rawLine }); }
+        else { (panel.querySelector('.menu-new-title') as HTMLInputElement).focus(); }
+        break;
+      }
+      case 'rework': {
+        const from = value('.menu-rework-from');
+        const to = value('.menu-rework-to');
+        if (from && to && from !== to) { post('markRework', { rawLine: rawLine, fromId: from, toId: to, delta: value('.menu-rework-delta') || undefined }); }
+        break;
+      }
+      case 'chat-attach': {
+        post('sendToChat', {
+          mode: 'attach',
+          scope: 'item',
+          filePath: data.filePath,
+          itemId: item ? item.id : undefined,
+          rawLine: rawLine,
+          text: item ? item.text : rawLine,
+          status: item ? item.status : undefined,
+          evidence: item ? item.evidence : undefined,
+          note: item ? item.note : undefined,
+        });
+        panel.remove();
+        break;
+      }
+      case 'chat-comment': {
+        post('sendToChat', {
+          mode: 'comment',
+          scope: 'item',
+          filePath: data.filePath,
+          itemId: item ? item.id : undefined,
+          rawLine: rawLine,
+          text: item ? item.text : rawLine,
+          status: item ? item.status : undefined,
+          evidence: item ? item.evidence : undefined,
+          note: item ? item.note : undefined,
+        });
+        panel.remove();
+        break;
+      }
+      case 'close':
+        panel.remove();
+        break;
+    }
+  });
+
+  // Where to land after this render (set by the host or live agent activity)
+  function focusInboxEntry(inboxKey: string, highlightLabel?: string): void {
+    if (!inboxPanel) { return; }
+    const entry = inboxEntries().filter(function (e) { return e.key === inboxKey; })[0];
+    if (entry && (entry.linkedItemId || entry.discarded) && !inboxState.showHandled) {
+      inboxState.showHandled = true;
+      inboxEnv.selectedContextKeys = selectedContextSet();
+      inboxPanel.innerHTML = renderInboxView(inboxEnv, inboxState);
+      saveState();
+    }
+    showTab('inbox');
+    const row = Array.from(inboxPanel.querySelectorAll<HTMLElement>('.inbox-entry')).filter(function (el) {
+      return el.getAttribute('data-key') === inboxKey;
+    })[0];
+    if (!row) { return; }
+    scrollElementIntoBodyView(row);
+    applyLivePulse(row, highlightLabel);
+  }
+
+  function highlightDecisionTarget(decisionId: string, highlightLabel?: string): void {
+    const panel = document.getElementById('tabDecisions');
+    if (!panel) { return; }
+    const detail = panel.querySelector<HTMLElement>('.decision-detail[data-id="' + CSS.escape(decisionId) + '"]') ||
+      panel.querySelector<HTMLElement>('.decision-row[data-id="' + CSS.escape(decisionId) + '"]');
+    if (!detail) { return; }
+    scrollElementIntoBodyView(detail);
+    applyLivePulse(detail, highlightLabel);
+  }
+
+  const focus = initData.focus;
+  if (focus) {
+    if (focus.decisionId) {
+      openDecision(focus.decisionId);
+      if (focus.highlightLabel) { highlightDecisionTarget(focus.decisionId, focus.highlightLabel); }
+    } else if (focus.inboxKey) {
+      focusInboxEntry(focus.inboxKey, focus.highlightLabel);
+    } else if (focus.tab) {
+      showTab(focus.tab);
+    }
+    if (focus.itemId) { focusItem(focus.itemId, focus.highlightLabel); }
+  }
 }
+
+// ── Item menu ────────────────────────────────────────────────────────────────
+
+function renderItemMenu(rawLine: string): string {
+  const decisions = register().decisions;
+  const active = decisions.filter(function (d) { return d.status === 'accepted' || d.status === 'proposed'; });
+  const item = initData ? allItems(initData.data).filter(function (i) { return i.rawLine === rawLine; })[0] : undefined;
+  const current: string[] = (item && item.adrRefs ? item.adrRefs.join(' ').match(/ADR-\d{4}/g) : null) || [];
+  const options = function (list: Decision[]): string {
+    return list.map(function (d) { return '<option value="' + esc(d.id) + '">' + esc(d.id + ' - ' + d.title) + '</option>'; }).join('');
+  };
+  let rows = '';
+  if (isV2()) {
+    rows +=
+      '<div class="item-menu-row"><span class="item-menu-label">Link a decision</span>' +
+      '<select class="menu-attach">' + options(active) + '</select>' +
+      '<button class="btn-secondary" data-menu="attach"' + (active.length ? '' : ' disabled') + '>Link</button></div>' +
+      '<div class="item-menu-row"><span class="item-menu-label">New decision for this item</span>' +
+      '<input type="text" class="menu-new-title" placeholder="Decision title…">' +
+      '<button class="btn-secondary" data-menu="create">Create</button></div>' +
+      '<div class="item-menu-row"><span class="item-menu-label">Mark rework</span>' +
+      '<select class="menu-rework-from">' + current.map(function (id) { return '<option value="' + esc(id) + '">' + esc(id) + '</option>'; }).join('') + '</select>' +
+      '<span class="adr-arrow">→</span>' +
+      '<select class="menu-rework-to">' + options(active.filter(function (d) { return current.indexOf(d.id) === -1; })) + '</select>' +
+      '<input type="text" class="menu-rework-delta" placeholder="Oggi: … → Target: …">' +
+      '<button class="btn-secondary" data-menu="rework"' + (current.length ? '' : ' disabled title="The item references no decision yet"') + '>Apply</button></div>';
+  }
+  if (initData && initData.hostKind === 'antigravity') {
+    rows +=
+      '<div class="item-menu-row"><span class="item-menu-label">Antigravity Chat</span>' +
+      '<button class="btn-secondary" data-menu="chat-attach" title="Queue this item as context for your next chat message">+ Add to context</button>' +
+      '<button class="btn-secondary" data-menu="chat-comment" title="Select this item and write a specific comment for your next message">Add @ comment</button></div>';
+  }
+  return '<div class="item-menu-panel" data-raw="' + encodeURIComponent(rawLine) + '">' +
+    rows +
+    '<div class="item-menu-row item-menu-footer"><button class="btn-link" data-menu="close">Close</button></div>' +
+    '</div>';
+}
+
+// ── Focus an item (from a decision, the inbox, or the host) ──────────────────
+
+function scrollElementIntoBodyView(target: HTMLElement): void {
+  requestAnimationFrame(function () {
+    const topbar = document.querySelector('.topbar') as HTMLElement | null;
+    const covered = topbar ? Math.max(0, topbar.getBoundingClientRect().bottom) : 0;
+    const box = target.getBoundingClientRect();
+    const room = window.innerHeight - covered;
+    window.scrollBy({ top: box.top - covered - Math.max(0, (room - box.height) / 2) });
+  });
+}
+
+function applyLivePulse(target: HTMLElement, highlightLabel?: string): void {
+  if (!highlightLabel) { return; }
+  target.classList.add('agent-live-highlight');
+  target.setAttribute('data-agent-badge', highlightLabel);
+  setTimeout(function () {
+    target.classList.remove('agent-live-highlight');
+    target.removeAttribute('data-agent-badge');
+  }, 3800);
+}
+
+function focusItem(label: string, highlightLabel?: string): void {
+  if (!label) { return; }
+  const items = Array.from(document.querySelectorAll<HTMLElement>('#tabItems .item:not(.git-deleted)'));
+  const lower = label.toLowerCase();
+  const target = items.filter(function (el) {
+    const id = el.getAttribute('data-id') || '';
+    const text = el.getAttribute('data-text') || '';
+    return id === label || text === label || (id && id.toLowerCase() === lower);
+  })[0];
+  if (!target) { return; }
+
+  // Nothing may hide it: reset filters, open its module.
+  activeFilter = 'all'; activeEvidence = 'all'; searchQuery = '';
+  const search = document.getElementById('searchInput') as HTMLInputElement | null;
+  if (search) { search.value = ''; }
+  document.querySelectorAll('.filter-btn').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-filter') === 'all'); });
+  document.querySelectorAll('.evidence-btn').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-evidence') === 'all'); });
+  applyFilter();
+  const card = target.closest('.module-card');
+  if (card) { card.classList.remove('collapsed'); }
+
+  const tabBtn = document.querySelector('.tab-btn[data-tab="items"]') as HTMLElement | null;
+  if (tabBtn) { tabBtn.click(); }
+  scrollElementIntoBodyView(target);
+  target.classList.add('item-highlight');
+  setTimeout(function () { target.classList.remove('item-highlight'); }, 2200);
+  applyLivePulse(target, highlightLabel);
+  saveState();
+}
+
+// ── Standalone decision page (ADR editor) ────────────────────────────────────
+
+function renderDecisionPage(): void {
+  const app = document.getElementById('app');
+  if (!app) { return; }
+  document.body.style.fontSize = initData.settings.fontSize + 'px';
+  const decision = decisionById(initData.decisionId || '');
+  if (!decision) {
+    app.innerHTML = '<div class="empty-state"><h2>Not a decision file</h2><p>The file has no readable ADR frontmatter (<code>id</code>, <code>title</code>, <code>status</code>…).</p></div>';
+    return;
+  }
+  const env: DecisionViewEnv = {
+    register: register(),
+    items: allItems(initData.data),
+    schemaV2: initData.data.schemaVersion === 2,
+    standalone: true,
+    onFocusItem: function (label) { post('revealItem', { itemId: label }); },
+    onStateChange: function () { /* single decision: no list state */ },
+  };
+  app.innerHTML = '<div class="decision-page">' + renderDetail(decision, env) + '</div>';
+  bindDecisionsView(app, env, Object.assign({}, DEFAULT_DECISION_STATE), renderDecisionPage);
+}
+
 
 // ── Window keydown listener (Undo/Redo) ──────────────────────────────────────
 
@@ -919,106 +1428,36 @@ window.addEventListener('scroll', function () {
 // only injected when DEMO_OUTPUT_DIR is set in the extension host process).
 // This means zero demo code is active in production — no listener, no overhead.
 
-/* c8 ignore start -- demo recording only, not covered by unit tests */
-if (initData?.demoMode) {
-window.addEventListener('message', function (event) {
-  const msg = event.data;
-  if (!msg || typeof msg.command !== 'string' || msg.command.indexOf('demo:') !== 0) { return; }
+/* c8 ignore next -- demo recording only */
+if (initData?.demoMode) { installDemoMode(); }
 
-  switch (msg.command) {
-    case 'demo:sort': {
-      const sel = document.getElementById('sortSelect') as HTMLSelectElement | null;
-      if (sel) {
-        // Visually open the native dropdown picker for the recording
-        sel.focus();
-        try { sel.showPicker(); } catch (_e) { /* fallback: no visual picker */ }
-        // 800ms delay: allows the native dropdown to render before we programmatically select
-        setTimeout(function () {
-          sel.value = msg.value;
-          sel.dispatchEvent(new Event('change'));
-        }, 800);
-      }
-      break;
-    }
-    case 'demo:filter': {
-      const btn = document.querySelector('.filter-btn[data-filter="' + msg.value + '"]') as HTMLElement | null;
-      if (btn) { btn.click(); }
-      break;
-    }
-    case 'demo:search': {
-      const inp = document.getElementById('searchInput') as HTMLInputElement | null;
-      if (inp) { inp.value = msg.value; inp.dispatchEvent(new Event('input')); }
-      break;
-    }
-    case 'demo:fontSize': {
-      const id = msg.value === 'increase' ? 'fontIncBtn' : msg.value === 'decrease' ? 'fontDecBtn' : 'fontResetBtn';
-      const el = document.getElementById(id);
-      if (el) { el.click(); }
-      break;
-    }
-    case 'demo:click': {
-      const target = document.querySelector(msg.selector) as HTMLElement | null;
-      if (target) { target.click(); }
-      break;
-    }
-    case 'demo:scroll': {
-      window.scrollTo({ top: msg.y || 0, behavior: 'smooth' });
-      break;
-    }
-    case 'demo:inlineEdit': {
-      // Simulate: click on editable element → textarea appears → type new text → save
-      // msg.selector: CSS selector of the element to click (e.g. '.item-text-content')
-      // msg.itemIndex: 0-based index if multiple matches (default: 0)
-      // msg.newText: the text to type into the textarea
-      // msg.delay: ms between keystrokes (default: 60)
-      const editTargets = document.querySelectorAll(msg.selector) as NodeListOf<HTMLElement>;
-      const idx = msg.itemIndex || 0;
-      if (editTargets[idx]) {
-        const clickedElement = editTargets[idx];
-        clickedElement.click();
-        const keystrokeDelay = msg.delay || 60;
-        // 300ms delay: allows the click handler to create the textarea
-        setTimeout(function () {
-          // Scope to the clicked element's parent item to avoid targeting stale textareas
-          const container = clickedElement.closest('.item, .module-card, .sub-section') || document;
-          const ta = container.querySelector('.inline-edit-input') as HTMLTextAreaElement | null;
-          if (ta) {
-            ta.value = '';
-            const chars = String(msg.newText).split('');
-            let i = 0;
-            const typeInterval = setInterval(function () {
-              if (i < chars.length) {
-                ta.value += chars[i];
-                i++;
-              } else {
-                clearInterval(typeInterval);
-                // Wait a beat, then blur to save
-                setTimeout(function () { ta.blur(); }, 500);
-              }
-            }, keystrokeDelay);
-          }
-        }, 300);
-      }
-      break;
-    }
+// ── Bootstrap & Live Host Re-render ──────────────────────────────────────────
+
+let dragDropInitialized = false;
+
+function mountSnapshot(nextData: InitData | null | undefined): void {
+  const previousScrollY = window.scrollY;
+  initData = nextData as InitData;
+  if (initData && initData.view === 'decision') {
+    renderDecisionPage();
+    return;
   }
-});
-}
-/* c8 ignore stop */
+  if (initData) {
+    renderApp(initData.data, initData.settings, initData.historyState, initData.gitState);
+    if (!initData.isFixedFile && !dragDropInitialized) {
+      dragDropInitialized = true;
+      initDragDrop();
+    }
+    if (!initData.focus) {
+      window.scrollTo(0, previousScrollY);
+    }
+    return;
+  }
 
-// ── Bootstrap ────────────────────────────────────────────────────────────────
-
-// Check if this is the main app page (has init data) or the no-file/drop-zone page
-if (initData) {
-  renderApp(initData.data, initData.settings, initData.historyState, initData.gitState);
-  if (!initData.isFixedFile) { initDragDrop(); }
-} else {
-  // No-file page: init the drop zone
   const dropZone = document.getElementById('dropZone');
   if (dropZone) {
     initDropZone(dropZone);
   }
-  // Wire up no-file page buttons
   const useActiveBtn = document.getElementById('useActiveBtn');
   if (useActiveBtn) { useActiveBtn.addEventListener('click', function () { vscode.postMessage({ command: 'useActiveFile' }); }); }
   const pickFileBtn = document.getElementById('pickFileBtn');
@@ -1026,3 +1465,7 @@ if (initData) {
   const skillStatusBtn = document.getElementById('skillStatusBtn');
   if (skillStatusBtn) { skillStatusBtn.addEventListener('click', function () { vscode.postMessage({ command: 'skillStatus' }); }); }
 }
+
+(window as unknown as { __OIT_RENDER__?: (next: InitData | null | undefined) => void }).__OIT_RENDER__ = mountSnapshot;
+
+mountSnapshot(initData);

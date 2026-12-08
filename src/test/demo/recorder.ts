@@ -15,6 +15,7 @@ interface WindowRect {
   y: number;
   width: number;
   height: number;
+  hwnd: number;
 }
 
 export class DemoRecorder {
@@ -30,87 +31,117 @@ export class DemoRecorder {
   }
 
   // ── Window discovery ──────────────────────────────────────────────────────
+  // The capture is a region of the desktop, so whatever covers the demo window
+  // would be recorded. The window is therefore made topmost for the whole run,
+  // and every recording first checks that the region shows only this window.
 
-  /**
-   * Find the Antigravity IDE demo window position and size by title.
-   * Uses Win32 GetWindowRect via PowerShell for precise coordinates.
-   */
-  findWindow(workspaceName = '.demo-workspace'): WindowRect {
-    if (this._windowRect) { return this._windowRect; }
-
-    const scriptPath = path.join(this._outputDir, '_find_window.ps1');
+  private runWindowScript(mode: 'find' | 'check' | 'release', workspaceName = '.demo-workspace'): string {
+    const scriptPath = path.join(this._outputDir, '_demo_window.ps1');
+    const rect = this._windowRect;
     const scriptContent = `
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-public class WinRect {
+public class DemoWin {
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X, Y; }
 
-    [DllImport("user32.dll")]
-    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-
-    [DllImport("user32.dll")]
-    public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 }
 "@
+$mode = '${mode}'
+$SWP = 0x0001 -bor 0x0002 -bor 0x0040   # NOSIZE | NOMOVE | SHOWWINDOW
 
-# Extension Development Host windows use title: [Extension Development Host] <workspace>
-$proc = Get-Process | Where-Object {
-    $_.MainWindowHandle -ne 0 -and
-    $_.MainWindowTitle -like '*Extension Development Host*' -and
-    $_.MainWindowTitle -like '*${workspaceName}*'
-} | Sort-Object StartTime -Descending | Select-Object -First 1
-
-if (-not $proc) {
-    # Fallback: any Extension Development Host window
+if ($mode -eq 'find') {
+    # Extension Development Host windows use title: [Extension Development Host] <workspace>
     $proc = Get-Process | Where-Object {
         $_.MainWindowHandle -ne 0 -and
-        $_.MainWindowTitle -like '*Extension Development Host*'
+        $_.MainWindowTitle -like '*Extension Development Host*' -and
+        $_.MainWindowTitle -like '*${workspaceName}*'
     } | Sort-Object StartTime -Descending | Select-Object -First 1
+    if (-not $proc) { Write-Output "0,0,0,0,0"; exit 1 }
+    $hwnd = $proc.MainWindowHandle
+    [DemoWin]::ShowWindow($hwnd, 9) | Out-Null                                   # SW_RESTORE
+    [DemoWin]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, $SWP) | Out-Null   # HWND_TOPMOST
+    [DemoWin]::SetForegroundWindow($hwnd) | Out-Null
+    Start-Sleep -Milliseconds 300
+    $rect = New-Object DemoWin+RECT
+    [DemoWin]::GetWindowRect($hwnd, [ref]$rect) | Out-Null
+    Write-Output "$($rect.Left),$($rect.Top),$($rect.Right - $rect.Left),$($rect.Bottom - $rect.Top),$hwnd"
+    exit 0
 }
 
-if (-not $proc) {
-    Write-Output "0,0,0,0"
-    exit 1
+$hwnd = [IntPtr]${rect?.hwnd ?? 0}
+if ($mode -eq 'release') {
+    [DemoWin]::SetWindowPos($hwnd, [IntPtr](-2), 0, 0, 0, 0, $SWP) | Out-Null   # HWND_NOTOPMOST
+    exit 0
 }
 
-$hwnd = $proc.MainWindowHandle
-
-# Bring window to foreground
-[WinRect]::SetForegroundWindow($hwnd) | Out-Null
+# check: every probe point of the capture region must belong to the demo window
+[DemoWin]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, $SWP) | Out-Null
 Start-Sleep -Milliseconds 200
-
-# Get window rectangle
-$rect = New-Object WinRect+RECT
-[WinRect]::GetWindowRect($hwnd, [ref]$rect) | Out-Null
-
-$x = $rect.Left
-$y = $rect.Top
-$w = $rect.Right - $rect.Left
-$h = $rect.Bottom - $rect.Top
-
-Write-Output "$x,$y,$w,$h"
+$x = ${rect?.x ?? 0}; $y = ${rect?.y ?? 0}; $w = ${rect?.width ?? 0}; $h = ${rect?.height ?? 0}
+$bad = @()
+foreach ($fx in 0.08, 0.5, 0.92) {
+    foreach ($fy in 0.08, 0.5, 0.92) {
+        $p = New-Object DemoWin+POINT
+        $p.X = [int]($x + $w * $fx); $p.Y = [int]($y + $h * $fy)
+        $root = [DemoWin]::GetAncestor([DemoWin]::WindowFromPoint($p), 2)       # GA_ROOT
+        if ($root -ne $hwnd) { $bad += "$($p.X),$($p.Y)" }
+    }
+}
+if ($bad.Count -gt 0) { Write-Output ("covered " + ($bad -join ' ')); exit 1 }
+Write-Output "ok"
 `;
 
     fs.writeFileSync(scriptPath, scriptContent, 'utf8');
-
     try {
-      const result = execSync(
+      return execSync(
         `powershell -NoProfile -ExecutionPolicy Bypass -File "${scriptPath}"`,
         { encoding: 'utf8', timeout: 15000 }
-      );
-
-      const parts = result.trim().split(',').map(Number);
-      if (parts.length !== 4 || parts[2] === 0 || parts[3] === 0) {
-        throw new Error(`Could not find Antigravity IDE window. Got: ${result.trim()}`);
-      }
-
-      this._windowRect = { x: parts[0], y: parts[1], width: parts[2], height: parts[3] };
-      return this._windowRect;
+      ).trim();
+    } catch (err) {
+      const out = (err as { stdout?: string }).stdout;
+      return (out || String(err)).trim();
     } finally {
       try { fs.unlinkSync(scriptPath); } catch { /* ignore */ }
     }
+  }
+
+  /**
+   * Find the demo window by title, restore it and keep it on top of every
+   * other window. Uses Win32 GetWindowRect for the capture region.
+   */
+  findWindow(workspaceName = '.demo-workspace'): WindowRect {
+    if (this._windowRect) { return this._windowRect; }
+    const result = this.runWindowScript('find', workspaceName);
+    const parts = result.split(',').map(Number);
+    if (parts.length !== 5 || !parts[2] || !parts[3] || !parts[4]) {
+      throw new Error(`Could not find the demo window. Got: ${result}`);
+    }
+    this._windowRect = { x: parts[0], y: parts[1], width: parts[2], height: parts[3], hwnd: parts[4] };
+    return this._windowRect;
+  }
+
+  /** Refuse to record unless the capture region shows the demo window only. */
+  assertUnobstructed(): void {
+    this.findWindow();
+    const result = this.runWindowScript('check');
+    if (result !== 'ok') {
+      throw new Error(`Demo window is not fully visible (${result}); refusing to capture the desktop.`);
+    }
+  }
+
+  /** Give the window back its normal z-order. */
+  releaseWindow(): void {
+    if (this._windowRect) { this.runWindowScript('release'); }
   }
 
   // ── Recording ─────────────────────────────────────────────────────────────
@@ -127,6 +158,7 @@ Write-Output "$x,$y,$w,$h"
       throw new Error('Recording already in progress');
     }
 
+    this.assertUnobstructed();
     const rect = this.findWindow();
     const mp4Path = path.join(this._outputDir, `${name}.mp4`);
 
