@@ -83,8 +83,7 @@ suite('Extension Activation Test Suite', () => {
     } finally {
       // Close the editor
       await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-      fs.unlinkSync(tmpFile);
-      fs.rmdirSync(tmpDir);
+      try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows watcher handle */ }
     }
   });
 
@@ -98,8 +97,7 @@ suite('Extension Activation Test Suite', () => {
       await new Promise(r => setTimeout(r, 100));
     } finally {
       await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-      fs.unlinkSync(tmpFile);
-      fs.rmdirSync(tmpDir);
+      try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows watcher handle */ }
     }
   });
 
@@ -117,8 +115,7 @@ suite('Extension Activation Test Suite', () => {
       await new Promise(r => setTimeout(r, 100));
     } finally {
       await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-      try { fs.unlinkSync(tmpFile); } catch { /* */ }
-      fs.rmdirSync(tmpDir);
+      try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* Windows watcher handle */ }
     }
   });
 });

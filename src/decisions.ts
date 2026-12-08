@@ -27,11 +27,12 @@ export interface DecisionFile {
 
 /** Minimal flat frontmatter reader: scalars, and inline lists written as `[a, b]`. */
 export function parseFrontmatter(text: string): { fields: Record<string, string | string[]>; body: string } {
-  if (!text.startsWith('---')) { return { fields: {}, body: text.trim() }; }
-  const end = text.indexOf('\n---', 3);
-  if (end === -1) { return { fields: {}, body: text.trim() }; }
+  const normalized = text.replace(/\r\n/g, '\n');
+  if (!normalized.startsWith('---')) { return { fields: {}, body: normalized.trim() }; }
+  const end = normalized.indexOf('\n---', 3);
+  if (end === -1) { return { fields: {}, body: normalized.trim() }; }
   const fields: Record<string, string | string[]> = {};
-  for (const line of text.slice(3, end).split('\n')) {
+  for (const line of normalized.slice(3, end).split('\n')) {
     const idx = line.indexOf(':');
     if (idx === -1 || line.trimStart().startsWith('#')) { continue; }
     const key = line.slice(0, idx).trim();
@@ -42,7 +43,7 @@ export function parseFrontmatter(text: string): { fields: Record<string, string 
       fields[key] = value;
     }
   }
-  const body = text.slice(end + 4).replace(/^\n+/, '').trimEnd();
+  const body = normalized.slice(end + 4).replace(/^\n+/, '').trimEnd();
   return { fields, body };
 }
 
@@ -229,8 +230,10 @@ export interface DecisionFieldUpdates {
  * rewrites the `# ADR-NNNN — Title` heading, so the file stays self-consistent.
  */
 export function withDecisionFields(content: string, updates: DecisionFieldUpdates): string {
-  if (!content.startsWith('---') || content.indexOf('\n---', 3) === -1) { return content; }
-  const lines = content.split('\n');
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = content.replace(/\r\n/g, '\n');
+  if (!normalized.startsWith('---') || normalized.indexOf('\n---', 3) === -1) { return content; }
+  const lines = normalized.split('\n');
   const frontmatterEnd = (): number => lines.indexOf('---', 1);
   const fieldIndex = (key: string): number => {
     const end = frontmatterEnd();
@@ -251,7 +254,7 @@ export function withDecisionFields(content: string, updates: DecisionFieldUpdate
   if (updates.title !== undefined) {
     const title = updates.title.trim();
     setField('title', title);
-    const id = parseFrontmatter(content).fields.id;
+    const id = parseFrontmatter(normalized).fields.id;
     const h1 = lines.findIndex((l, i) => i > frontmatterEnd() && /^#\s/.test(l));
     if (h1 !== -1) { lines[h1] = id ? `# ${String(id)} — ${title}` : `# ${title}`; }
   }
@@ -262,13 +265,13 @@ export function withDecisionFields(content: string, updates: DecisionFieldUpdate
 
   let supersedes = updates.supersedes;
   if (updates.addSupersedes) {
-    const current = supersedes ?? asList(parseFrontmatter(content).fields.supersedes);
+    const current = supersedes ?? asList(parseFrontmatter(normalized).fields.supersedes);
     supersedes = current.includes(updates.addSupersedes) ? current : [...current, updates.addSupersedes];
   }
   if (supersedes) {
     setField('supersedes', `[${[...new Set(supersedes.map(s => s.trim()).filter(Boolean))].join(', ')}]`);
   }
-  return lines.join('\n');
+  return lines.join(eol);
 }
 
 // ── Body sections ────────────────────────────────────────────────────────────
@@ -290,7 +293,7 @@ function sectionKeyOf(heading: string): DecisionSectionKey | undefined {
 export function parseSections(body: string): DecisionSection[] {
   const sections: DecisionSection[] = [];
   let current: DecisionSection | undefined;
-  for (const line of body.split('\n')) {
+  for (const line of body.replace(/\r\n/g, '\n').split('\n')) {
     const heading = line.match(/^##\s+(.*)$/);
     if (heading) {
       current = { heading: heading[1].trim(), key: sectionKeyOf(heading[1]), text: '' };
@@ -309,20 +312,23 @@ export function parseSections(body: string): DecisionSection[] {
  * the file is left untouched.
  */
 export function withDecisionSection(content: string, section: DecisionSectionKey | string, text: string): string {
-  const lines = content.replace(/\s+$/, '').split('\n');
-  const bodyStart = content.startsWith('---') ? lines.indexOf('---', 1) + 1 : 0;
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  const normalized = content.replace(/\r\n/g, '\n');
+  const lines = normalized.replace(/\s+$/, '').split('\n');
+  const bodyStart = normalized.startsWith('---') ? lines.indexOf('---', 1) + 1 : 0;
   const canonical = CANONICAL_SECTIONS.find(s => s.key === section);
   const matches = (heading: string): boolean =>
     canonical ? sectionKeyOf(heading) === canonical.key : heading.trim() === section;
 
   const headingIdx = lines.findIndex((l, i) => i >= bodyStart && /^##\s/.test(l) && matches(l.replace(/^##\s+/, '')));
-  const block = text.trim() ? [text.trim(), ''] : [''];
+  const cleanText = text.replace(/\r\n/g, '\n').trim();
+  const block = cleanText ? [cleanText, ''] : [''];
 
   if (headingIdx !== -1) {
     let end = lines.findIndex((l, i) => i > headingIdx && /^##\s/.test(l));
     if (end === -1) { end = lines.length; }
     lines.splice(headingIdx + 1, end - headingIdx - 1, ...block);
-    return lines.join('\n').replace(/\n*$/, '\n');
+    return lines.join('\n').replace(/\n*$/, '\n').replace(/\n/g, eol);
   }
 
   const heading = canonical ? canonical.heading : section;
@@ -335,7 +341,7 @@ export function withDecisionSection(content: string, section: DecisionSectionKey
   const insertion = [`## ${heading}`, ...block];
   if (insertBefore === -1) { lines.push('', ...insertion); }
   else { lines.splice(insertBefore, 0, ...insertion); }
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n*$/, '\n');
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n*$/, '\n').replace(/\n/g, eol);
 }
 
 /**

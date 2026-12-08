@@ -143,9 +143,15 @@ async function main() {
     console.error('❌ Demo recording failed:', err);
     process.exit(1);
   } finally {
-    // Cleanup workspace
+    // Cleanup workspace (retry briefly on Windows while Antigravity IDE releases file locks)
     for (const dir of [DEMO_WORKSPACE, DEMO_SKILLS]) {
-      if (fs.existsSync(dir)) { fs.rmSync(dir, { recursive: true, force: true }); }
+      try {
+        if (fs.existsSync(dir)) {
+          fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+        }
+      } catch (cleanupErr) {
+        console.warn(`⚠️  Could not remove temp dir ${dir}: ${cleanupErr.message}`);
+      }
     }
   }
 }

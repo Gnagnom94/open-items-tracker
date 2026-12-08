@@ -40,7 +40,7 @@ export function post(command: string, payload: Record<string, unknown> = {}): vo
 }
 
 export function esc(s: string): string {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\r/g, '&#13;');
 }
 
 /** Turn `[text](target)` into clickable links (target opened by the host). Input must be escaped. */

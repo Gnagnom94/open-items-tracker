@@ -123,4 +123,42 @@ suite('Decision sections and fields', () => {
     const combined = withDecisionFields(updated, { supersedes: ['ADR-0005'], addSupersedes: 'ADR-0006' });
     assert.ok(combined.includes('supersedes: [ADR-0005, ADR-0006]'));
   });
+
+  test('CRLF ADR files parse sections and preserve line endings on field/section updates', () => {
+    const crlfAdr = [
+      '---',
+      'id: ADR-0006',
+      'title: Sign-in with Google and Apple',
+      'status: proposed',
+      'date: 2025-12-10',
+      'supersedes: []',
+      '---',
+      '# ADR-0006 — Sign-in with Google and Apple',
+      '',
+      '## Context',
+      'App Store rules require Sign in with Apple.',
+      '',
+      '## Consequences',
+      'GitHub users must link another login.',
+      '',
+    ].join('\r\n');
+
+    const parsed = parseDecision({ path: 'docs/decisions/ADR-0006.md', content: crlfAdr });
+    assert.strictEqual(parsed.status, 'proposed');
+    assert.deepStrictEqual(parsed.sections.map(s => [s.key, s.text]), [
+      ['context', 'App Store rules require Sign in with Apple.'],
+      ['consequences', 'GitHub users must link another login.'],
+    ]);
+
+    const statusUpdated = withDecisionFields(crlfAdr, { status: 'accepted' });
+    assert.ok(statusUpdated.includes('status: accepted\r\n'));
+    assert.strictEqual(parseDecision({ path: 'ADR-0006.md', content: statusUpdated }).status, 'accepted');
+
+    const sectionUpdated = withDecisionSection(statusUpdated, 'consequences', 'Updated consequence.');
+    assert.ok(sectionUpdated.includes('## Consequences\r\nUpdated consequence.\r\n'));
+    assert.strictEqual(
+      parseDecision({ path: 'ADR-0006.md', content: sectionUpdated }).sections.find(s => s.key === 'consequences')!.text,
+      'Updated consequence.'
+    );
+  });
 });

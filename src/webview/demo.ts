@@ -131,8 +131,12 @@ async function click(msg: DemoMessage): Promise<void> {
   await pointAt(el);
   await press();
   el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-  el.focus();
-  el.click();
+  if (typeof el.focus === 'function') { el.focus(); }
+  if (typeof el.click === 'function') {
+    el.click();
+  } else {
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  }
 }
 
 async function type(msg: DemoMessage): Promise<void> {
@@ -206,6 +210,9 @@ async function hover(msg: DemoMessage): Promise<void> {
   await pointAt(el);
   el.classList.add('demo-hover');
   el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  if (typeof PointerEvent !== 'undefined') {
+    el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+  }
   setTimeout(() => el.classList.remove('demo-hover'), 1500);
 }
 

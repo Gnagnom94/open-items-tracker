@@ -327,7 +327,12 @@ suite('Decision register and inbox — host', () => {
     host.testScheduleRender();
     host.testScheduleRender();
     host.testScheduleRender();
-    await new Promise(r => setTimeout(r, 300));
+    const deadline = Date.now() + 2000;
+    while (host.renders === before && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    // Wait past another debounce window to verify no extra renders fire
+    await new Promise(r => setTimeout(r, 250));
     assert.strictEqual(host.renders, before + 1);
   });
 

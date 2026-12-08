@@ -525,8 +525,8 @@ suite('Demo Recordings', function () {
 
     await recordScenario('provenance-lineage', GIF_WIDTH_EDITOR, async () => {
       await caption('Inspect the provenance chain directly inside any backlog item');
-      await click(`${item('UM-2')} .btn-lineage`, {}, 2200);
-      await caption('Sources, Decisions, Inbox, Related & Code — or jump straight into the 2D Map');
+      await click(`${item('UM-6')} .btn-lineage`, {}, 2400);
+      await caption('Sources, superseded ADR chain, and 1-click jump into the 2D Map');
       await hover('.item-lineage-panel .btn-lineage-open-map', {}, 1500);
       await click('.item-lineage-panel .btn-lineage-open-map', {}, 3000);
     });
@@ -539,10 +539,23 @@ suite('Demo Recordings', function () {
 
     await recordScenario('provenance-map', GIF_WIDTH_EDITOR, async () => {
       await caption('2D Provenance Map: trace Sources → Decisions → Inbox → Items');
-      await click('.graph-node[data-node-id="decision:ADR-0002"]', {}, 2000);
-      await caption('Filter layers or focus any node to isolate its full chain');
-      await click('[data-graph-act="focus-node"]', {}, 2400);
+      await click('.graph-node[data-node-id="decision:ADR-0004"]', {}, 2200);
+      await caption('Focus any node to isolate its full upstream and downstream chain');
+      await click('[data-graph-act="focus-node"]', {}, 2600);
       await click('[data-graph-act="clear-focus"]', {}, 2200);
+    });
+  });
+
+  test('check-validation', async function () {
+    if (!shouldRecord('check-validation')) { return this.skip(); }
+    console.log('  🎬 Recording: check-validation');
+    await openPanel();
+
+    await recordScenario('check-validation', GIF_WIDTH_EDITOR, async () => {
+      await caption('In-panel Check validates Schema v2 rules, links, and ADR register');
+      await click('#validateBacklogBtn', {}, 2800);
+      await hover('#oitValidationBanner', {}, 2000);
+      await click('#oitValDismissBtn', {}, 1500);
     });
   });
 });

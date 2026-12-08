@@ -6,6 +6,7 @@
 
 import { execSync, spawn, ChildProcess } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 const FFMPEG = 'ffmpeg';
@@ -21,10 +22,12 @@ interface WindowRect {
 export class DemoRecorder {
   private _ffmpegProcess: ChildProcess | null = null;
   private _outputDir: string;
+  private _tmpDir: string;
   private _windowRect: WindowRect | null = null;
 
   constructor(outputDir: string) {
     this._outputDir = outputDir;
+    this._tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-items-demo-rec-'));
     if (!fs.existsSync(outputDir)) {
       fs.mkdirSync(outputDir, { recursive: true });
     }
@@ -60,13 +63,22 @@ $mode = '${mode}'
 $SWP = 0x0001 -bor 0x0002 -bor 0x0040   # NOSIZE | NOMOVE | SHOWWINDOW
 
 if ($mode -eq 'find') {
-    # Extension Development Host windows use title: [Extension Development Host] <workspace>
-    $proc = Get-Process | Where-Object {
-        $_.MainWindowHandle -ne 0 -and
+    # Prefer Extension Development Host matching workspace; fall back to any window matching workspace name
+    $all = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle }
+    $proc = $all | Where-Object {
         $_.MainWindowTitle -like '*Extension Development Host*' -and
         $_.MainWindowTitle -like '*${workspaceName}*'
     } | Sort-Object StartTime -Descending | Select-Object -First 1
-    if (-not $proc) { Write-Output "0,0,0,0,0"; exit 1 }
+    if (-not $proc) {
+        $proc = $all | Where-Object {
+            $_.MainWindowTitle -like '*${workspaceName}*'
+        } | Sort-Object StartTime -Descending | Select-Object -First 1
+    }
+    if (-not $proc) {
+        $titles = ($all | ForEach-Object { $_.MainWindowTitle }) -join ' | '
+        Write-Output "0,0,0,0,0 [$titles]"
+        exit 1
+    }
     $hwnd = $proc.MainWindowHandle
     [DemoWin]::ShowWindow($hwnd, 9) | Out-Null                                   # SW_RESTORE
     [DemoWin]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, $SWP) | Out-Null   # HWND_TOPMOST
@@ -160,9 +172,11 @@ Write-Output "ok"
 
     this.assertUnobstructed();
     const rect = this.findWindow();
-    const mp4Path = path.join(this._outputDir, `${name}.mp4`);
+    const mp4Path = path.join(this._tmpDir, `${name}.mp4`);
 
-    if (fs.existsSync(mp4Path)) { fs.unlinkSync(mp4Path); }
+    if (fs.existsSync(mp4Path)) {
+      try { fs.unlinkSync(mp4Path); } catch { /* ffmpeg -y will overwrite */ }
+    }
 
     this._ffmpegProcess = spawn(FFMPEG, [
       '-y',
@@ -211,7 +225,7 @@ Write-Output "ok"
 
       // Fallback: kill after 5 seconds if it doesn't exit
       setTimeout(() => {
-        try { proc.kill('SIGTERM'); } catch { /* already exited */ }
+        try { proc.kill('SIGKILL'); } catch { /* already exited */ }
         resolve();
       }, 5000);
     });
@@ -229,8 +243,8 @@ Write-Output "ok"
    * @param fps    Output GIF frame rate (default: 12).
    */
   convertToGif(name: string, width: number, fps = 12): void {
-    const mp4Path = path.join(this._outputDir, `${name}.mp4`);
-    const palettePath = path.join(this._outputDir, `${name}_palette.png`);
+    const mp4Path = path.join(this._tmpDir, `${name}.mp4`);
+    const palettePath = path.join(this._tmpDir, `${name}_palette.png`);
     const gifPath = path.join(this._outputDir, `${name}.gif`);
 
     if (!fs.existsSync(mp4Path)) {
@@ -266,9 +280,10 @@ Write-Output "ok"
   // ── Cleanup ───────────────────────────────────────────────────────────────
 
   /**
-   * Remove all intermediate MP4 files, keeping only the final GIFs.
+   * Remove all intermediate MP4 files and per-run temp directory, keeping only final GIFs.
    */
   cleanupMp4Files(): void {
+    try { fs.rmSync(this._tmpDir, { recursive: true, force: true }); } catch { /* ignore locked */ }
     for (const file of fs.readdirSync(this._outputDir)) {
       if (file.endsWith('.mp4')) {
         try { fs.unlinkSync(path.join(this._outputDir, file)); } catch { /* ignore locked */ }

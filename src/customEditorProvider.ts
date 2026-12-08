@@ -68,6 +68,7 @@ export class OpenItemsEditorProvider implements vscode.CustomTextEditorProvider 
 // Extends WebviewHost, overriding I/O methods to use TextDocument instead of fs.
 
 class CustomEditorHost extends WebviewHost {
+  private _disposed = false;
 
   constructor(
     extensionUri: vscode.Uri,
@@ -92,8 +93,14 @@ class CustomEditorHost extends WebviewHost {
   // ── WebviewHost abstract implementations ──────────────────────────────────
 
   protected getWebview(): vscode.Webview { return this._panel.webview; }
-  protected setHtml(html: string): void { this._panel.webview.html = html; }
-  protected setTitle(title: string): void { this._panel.title = title; }
+  protected setHtml(html: string): void {
+    if (this._disposed) { return; }
+    this._panel.webview.html = html;
+  }
+  protected setTitle(title: string): void {
+    if (this._disposed) { return; }
+    this._panel.title = title;
+  }
 
   // ── Override: ignore file-selection commands ───────────────────────────────
   // The custom editor is bound to a specific TextDocument — file picking,
@@ -217,6 +224,8 @@ class CustomEditorHost extends WebviewHost {
   // ── Dispose ───────────────────────────────────────────────────────────────
 
   public override dispose(): void {
+    if (this._disposed) { return; }
+    this._disposed = true;
     this._panel.dispose();
     super.dispose();
   }
