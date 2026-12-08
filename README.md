@@ -52,6 +52,14 @@ Every item row provides a lineage trigger that opens an inline provenance drawer
   <img src="media/screenshots/provenance-lineage-drawer.png" alt="Contextual Provenance Lineage Drawer expanded inside an item in Rework" width="820" />
 </p>
 
+<details>
+<summary><strong>Animated Demo: Contextual Lineage Drawer &amp; 1-Click 2D Map Jump</strong></summary>
+<br/>
+<p align="center">
+  <img src="media/demos/provenance-lineage.gif" alt="Contextual Provenance Lineage Drawer" width="720" />
+</p>
+</details>
+
 ---
 
 ### 3. Interactive 2D Provenance Map (`Map` Tab)
@@ -80,6 +88,14 @@ Explore end-to-end traceability (`Sources -> Decisions -> Decisions (v2...) -> I
   <img src="media/screenshots/provenance-map-mobile.png" alt="Mobile touch-first 2D Provenance Map at 390x844 with 40px coarse-pointer zoom controls" width="320" />
 </p>
 
+<details>
+<summary><strong>Animated Demo: Interactive 2D Provenance Map</strong></summary>
+<br/>
+<p align="center">
+  <img src="media/demos/provenance-map.gif" alt="Interactive 2D Provenance Map" width="720" />
+</p>
+</details>
+
 ---
 
 ### 4. In-Panel Schema v2 & ADR Validation (`Check`)
@@ -89,6 +105,14 @@ Click **`Check`** in the topbar (available in both the VS Code / Antigravity IDE
 - Verifies broken relative links (with automatic relocation suggestions when a file moved), `Impl` items without resolving evidence links, checked non-`Impl` items, items governed only by superseded ADRs, incomplete rework entries (`ADR-old -> ADR-new` and `Oggi: ... -> Target: ...`), duplicate IDs, and orphaned/stale ADRs.
 - In VS Code / Antigravity IDE, line numbers in the validation banner are clickable links that jump straight to that line in `open-items.md`.
 - In Google Antigravity, you can attach the validation report straight into chat with one click.
+
+<details>
+<summary><strong>Animated Demo: In-Panel Schema v2 &amp; ADR Validation (Check)</strong></summary>
+<br/>
+<p align="center">
+  <img src="media/demos/check-validation.gif" alt="In-Panel Check Validation" width="720" />
+</p>
+</details>
 
 ---
 
